@@ -20,7 +20,7 @@ import (
 const (
 	repoName     = "jjbobzin/plex-plugin-mediux"
 	repoURL      = "https://github.com/" + repoName
-	updateEvery  = 6 * time.Hour
+	updateEvery  = time.Hour
 	updateFailed = 30 * time.Minute
 )
 
