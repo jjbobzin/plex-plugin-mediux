@@ -39,8 +39,6 @@ type setCard struct {
 
 const cardsPerSet = 60 // thumbnails sent to the page per set; the count is exact
 
-func thumbURL(a artwork) string { return imageURL(a, "optimized") }
-
 // setsFor describes every set for a title, favorites first.
 func setsFor(b bundle, cfg settings) []setCard {
 	priority, excluded := rankMap(cfg.PriorityCreators), rankMap(cfg.ExcludedCreators)

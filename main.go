@@ -1,5 +1,5 @@
 // plex-plugin-mediux serves Mediux artwork to Plex as a custom metadata
-// provider, with a settings page for the Mediux token and artwork rules.
+// provider, with a settings page for the artwork rules.
 package main
 
 import (
@@ -30,6 +30,7 @@ func main() {
 	a := newApp(store, *configDir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go a.mediux.preload(ctx)
 	go a.watch.run(ctx)
 	go a.discord.run(ctx)
 
@@ -41,9 +42,6 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 	log.Printf("plex-plugin-mediux %s listening on %s (settings saved in %s)", version, *listen, *configDir)
-	if store.get().Token == "" {
-		log.Printf("no Mediux API token yet: open the settings page in a browser to add one")
-	}
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)

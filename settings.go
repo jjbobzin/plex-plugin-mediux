@@ -23,7 +23,6 @@ const (
 )
 
 type settings struct {
-	Token                string   `json:"api_token"`
 	PriorityCreators     []string `json:"priority_creators"`
 	ExcludedCreators     []string `json:"excluded_creators"`
 	OnlyPriority         bool     `json:"only_priority_creators"`
@@ -73,7 +72,7 @@ func defaultSettings() settings {
 		TitlecardConsistency: modeMostComplete,
 		MissingArtwork:       "Fallback",
 		Quality:              "optimized",
-		ImageDelivery:        "direct",
+		ImageDelivery:        "relay",
 		CacheHours:           24,
 		AuraDB:               "/aura/AURA.db",
 		WatchHours:           24,

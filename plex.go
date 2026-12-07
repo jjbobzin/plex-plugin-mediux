@@ -10,7 +10,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -180,15 +179,11 @@ func (p *plexProvider) ctx(pr *plexRequest) (context.Context, context.CancelFunc
 	return context.WithTimeout(pr.r.Context(), 45*time.Second)
 }
 
-// fail records an error. Without a token yet, Plex gets an empty answer
-// rather than an error, so scans carry on with Plex's own artwork.
+// fail records an error. Plex gets an error rather than an empty answer, so
+// it keeps the artwork it has instead of falling back to its own.
 func (p *plexProvider) fail(pr *plexRequest, identifier, kind, label string, err error) {
 	if label != "" {
 		p.activity.add(kind, label, "error", err.Error())
-	}
-	if errors.Is(err, errNoToken) {
-		writeJSON(pr.w, 200, mediaContainer(identifier, "Metadata", []any{}, 0, 0, 0))
-		return
 	}
 	writeJSON(pr.w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 }
@@ -196,11 +191,10 @@ func (p *plexProvider) fail(pr *plexRequest, identifier, kind, label string, err
 // ---- images ----------------------------------------------------------
 
 func (p *plexProvider) url(pr *plexRequest, a artwork, cfg settings) string {
-	u := imageURL(a, cfg.Quality)
 	if cfg.ImageDelivery == "relay" {
-		return pr.base + "/img/" + strings.TrimPrefix(u, imageHost)
+		return pr.base + relayPath(a, cfg.Quality)
 	}
-	return u
+	return imageURL(a, cfg.Quality)
 }
 
 type plexImage struct {

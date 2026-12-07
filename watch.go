@@ -74,8 +74,8 @@ func newWatcher(p *plexProvider, plex *plexClient, d *discord, dir string) *watc
 // basis fingerprints everything on our side that decides which art is picked.
 func basis(cfg settings, o override) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q|%q|%v|%s|%s|%s|%s|", cfg.PriorityCreators, cfg.ExcludedCreators, cfg.OnlyPriority,
-		cfg.SeasonConsistency, cfg.TitlecardConsistency, cfg.MissingArtwork, cfg.ApplyMode)
+	fmt.Fprintf(h, "%q|%q|%v|%s|%s|%s|%s|%s|", cfg.PriorityCreators, cfg.ExcludedCreators, cfg.OnlyPriority,
+		cfg.SeasonConsistency, cfg.TitlecardConsistency, cfg.MissingArtwork, cfg.ApplyMode, cfg.ImageDelivery)
 	if pin := o.aura; pin != nil {
 		fmt.Fprintf(h, "%s|%s|%v|%v|", pin.Poster, pin.Backdrop, pin.Seasons, pin.Cards)
 	}
@@ -85,21 +85,27 @@ func basis(cfg settings, o override) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func slot(c choice) string {
-	return c.art.ID + "@" + c.art.Modified.UTC().Format("20060102150405")
+// slot records which image a slot gets. The version counts only when images
+// pass through this container: Mediux's own image addresses can't carry it,
+// so Plex couldn't pick up a replaced image anyway.
+func slot(c choice, cfg settings) string {
+	if cfg.ImageDelivery != "relay" {
+		return c.art.ID
+	}
+	return c.art.ID + "@" + versionOf(c.art)
 }
 
 func movieSignature(b bundle, cfg settings, language string, o override) map[string]string {
 	sig := map[string]string{}
 	poster := choosePoster(b, cfg, language, o)
 	if poster.ok {
-		sig["poster"] = slot(poster)
+		sig["poster"] = slot(poster, cfg)
 	}
 	if c := chooseWithPoster(b, cfg, kindBackdrop, language, poster, o); c.ok {
-		sig["background"] = slot(c)
+		sig["background"] = slot(c, cfg)
 	}
 	if c := chooseWithPoster(b, cfg, kindLogo, language, poster, o); c.ok {
-		sig["logo"] = slot(c)
+		sig["logo"] = slot(c, cfg)
 	}
 	return sig
 }
@@ -107,21 +113,21 @@ func movieSignature(b bundle, cfg settings, language string, o override) map[str
 func (sh *show) signature() map[string]string {
 	sig := map[string]string{}
 	if c := sh.poster(); c.ok {
-		sig["poster"] = slot(c)
+		sig["poster"] = slot(c, sh.cfg)
 	}
 	if c := sh.backdrop(); c.ok {
-		sig["background"] = slot(c)
+		sig["background"] = slot(c, sh.cfg)
 	}
 	if c := sh.logo(); c.ok {
-		sig["logo"] = slot(c)
+		sig["logo"] = slot(c, sh.cfg)
 	}
 	for s, eps := range sh.structure {
 		if c := sh.season(s); c.ok {
-			sig[fmt.Sprintf("s%d", s)] = slot(c)
+			sig[fmt.Sprintf("s%d", s)] = slot(c, sh.cfg)
 		}
 		for _, e := range eps {
 			if c := sh.card(s, e); c.ok {
-				sig[fmt.Sprintf("s%de%d", s, e)] = slot(c)
+				sig[fmt.Sprintf("s%de%d", s, e)] = slot(c, sh.cfg)
 			}
 		}
 	}

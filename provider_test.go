@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,170 +24,201 @@ import (
 func uuid(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 
 func asset(n int) map[string]any {
-	return map[string]any{"id": uuid(n), "modified_on": "2026-01-02T03:04:05Z", "language": nil}
+	return map[string]any{"id": uuid(n), "extension": "jpg", "language": nil, "updatedAt": "2026-01-02T03:04:05Z"}
 }
 
 // extraCard adds a new S2E3 title card to the fake Mediux, as if a creator
 // had just uploaded it.
 var extraCard atomic.Bool
 
-// forbidFiles makes the fake Mediux refuse each set's file list, as the real
-// one began doing for the shared beta key in Nov 2026.
-var forbidFiles atomic.Bool
+// slowDown makes the fake Mediux answer the next request with 429 and this
+// Retry-After (in seconds), as the real one does when asked too often.
+var slowDown atomic.Int32
 
-// fakeMediux answers the GraphQL queries the provider sends.
+// mediuxHits counts the fake Mediux's requests by path.
+var mediuxHits sync.Map
+
+func hits(path string) int32 {
+	if n, ok := mediuxHits.Load(path); ok {
+		return n.(*atomic.Int32).Load()
+	}
+	return 0
+}
+
+// fakeMediux answers the Mediux API requests the provider sends, and serves
+// images like Mediux's image host.
 func fakeMediux(t *testing.T) *httptest.Server {
-	movie := map[string]any{"movies_by_id": map[string]any{
-		"id": "291870",
-		"movie_sets": []any{
-			map[string]any{"id": "set-a", "popularity": 50, "user_created": map[string]any{"username": "LowPriority"},
-				"movie_poster": []any{asset(1)}, "movie_backdrop": []any{asset(2)}, "files": []any{}},
-			map[string]any{"id": "set-b", "popularity": 5, "user_created": map[string]any{"username": "willtong93"},
-				"movie_poster": []any{asset(3)}, "movie_backdrop": []any{asset(4)},
-				"files": []any{map[string]any{"id": uuid(5), "file_type": "logo", "modified_on": "2026-01-02T03:04:05Z"}}},
-			map[string]any{"id": "set-c", "popularity": 99, "user_created": map[string]any{"username": "MrMagixx"},
-				"movie_poster": []any{asset(6)}, "movie_backdrop": []any{}, "files": []any{}},
-		},
-		"posters": []any{}, "backdrops": []any{},
-	}}
-	season := func(n, s int) map[string]any {
-		a := asset(n)
-		a["season"] = map[string]any{"season_number": s}
-		return a
+	creator := func(name string) map[string]any { return map[string]any{"id": "c-" + name, "username": name} }
+	logo := asset(5)
+	logo["extension"] = "png"
+	movieSets := map[string]map[string]any{
+		"101": {"id": 101, "downloadCount": 50, "creator": creator("LowPriority"),
+			"movie": map[string]any{"id": 291870, "poster": asset(1), "backdrop": asset(2)}},
+		"102": {"id": 102, "downloadCount": 5, "creator": creator("willtong93"),
+			"movie": map[string]any{"id": 291870, "poster": asset(3), "backdrop": asset(4), "logo": logo}},
+		"103": {"id": 103, "downloadCount": 99, "creator": creator("MrMagixx"),
+			"movie": map[string]any{"id": 291870, "poster": asset(6)}},
 	}
-	card := func(n, s, e int) map[string]any {
-		a := asset(n)
-		a["episode"] = map[string]any{"episode_number": e, "season_id": map[string]any{"season_number": s}}
-		return a
+	episode := func(n, e int) map[string]any { return map[string]any{"episodeNumber": e, "titlecard": asset(n)} }
+	season := func(n, s int, eps ...any) map[string]any {
+		return map[string]any{"seasonNumber": s, "poster": asset(n), "episodes": eps}
 	}
-	show := map[string]any{"shows_by_id": map[string]any{
-		"id": "194764",
-		"show_sets": []any{
-			// Complete set (both seasons, all four title cards) from an unlisted creator.
-			map[string]any{"id": "complete", "popularity": 10, "user_created": map[string]any{"username": "Someone"},
-				"show_poster": []any{asset(10)}, "show_backdrop": []any{asset(11)},
-				"season_posters": []any{season(12, 1), season(13, 2)},
-				"titlecards":     []any{card(14, 1, 1), card(15, 1, 2), card(16, 2, 1), card(17, 2, 2)},
-				"files":          []any{}},
-			// Partial set (season 1 only) from the top-priority creator.
-			map[string]any{"id": "favorite", "popularity": 1, "user_created": map[string]any{"username": "willtong93"},
-				"show_poster": []any{asset(20)}, "show_backdrop": []any{},
-				"season_posters": []any{season(21, 1)},
-				"titlecards":     []any{card(22, 1, 1), card(23, 1, 2)},
-				"files":          []any{}},
-		},
-	}}
-	structure := map[string]any{"shows_by_id": map[string]any{"seasons": []any{
-		map[string]any{"season_number": 1, "episodes": []any{map[string]any{"episode_number": 1}, map[string]any{"episode_number": 2}}},
-		map[string]any{"season_number": 2, "episodes": []any{map[string]any{"episode_number": 1}, map[string]any{"episode_number": 2}, map[string]any{"episode_number": 3}}},
-	}}}
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer good-token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		var body struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		// Like real Mediux since Nov 2026: a by-id lookup of a title it
-		// doesn't have is refused. The provider looks titles up with a filter
-		// instead, so any by-id lookup here is a mistake.
-		if strings.Contains(body.Query, "_by_id(") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{
-				"message": "You don't have permission to access this.", "extensions": map[string]any{"code": "FORBIDDEN"}}}})
-			return
-		}
-		if forbidFiles.Load() && strings.Contains(body.Query, "files(") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{
-				"message": "You don't have permission to access this.", "extensions": map[string]any{"code": "FORBIDDEN"}}}})
-			return
-		}
-		var data any
-		switch {
-		case strings.Contains(body.Query, "movies_by_id"):
-			if body.Variables["tmdb_id"] == "291870" {
-				data = movie
-			} else {
-				data = map[string]any{"movies_by_id": nil}
-			}
-		case strings.Contains(body.Query, "limit:1){seasons"):
-			data = structure
-		case strings.Contains(body.Query, "shows_by_id"):
-			// Answer for whichever show was asked about.
-			inner := map[string]any{}
-			for k, v := range show["shows_by_id"].(map[string]any) {
-				inner[k] = v
-			}
-			inner["id"] = body.Variables["tmdb_id"]
+	// showSet is a set for one show: kind 1 is complete (both seasons, every
+	// title card) from an unlisted creator; kind 2 is partial (season 1 only)
+	// from the top-priority creator.
+	showSet := func(id, show, kind int) map[string]any {
+		if kind == 1 {
+			s2 := []any{episode(16, 1), episode(17, 2)}
 			if extraCard.Load() {
-				sets := append([]any{}, inner["show_sets"].([]any)...)
-				first := map[string]any{}
-				for k, v := range sets[0].(map[string]any) {
-					first[k] = v
-				}
-				first["titlecards"] = append(append([]any{}, first["titlecards"].([]any)...), card(18, 2, 3))
-				sets[0] = first
-				inner["show_sets"] = sets
+				s2 = append(s2, episode(18, 3))
 			}
-			data = map[string]any{"shows_by_id": inner}
-		case strings.Contains(body.Query, "shows(filter:{tvdb_id"):
-			tmdbByTVDB := map[any]string{"416491": "194764", "71173": "501", "73545": "1972"}
-			if id, ok := tmdbByTVDB[body.Variables["tvdb_id"]]; ok {
-				data = map[string]any{"shows": []any{map[string]any{"id": id}}}
-			} else {
-				data = map[string]any{"shows": []any{}}
+			return map[string]any{"id": id, "downloadCount": 10, "creator": creator("Someone"),
+				"show": map[string]any{"id": show, "poster": asset(10), "backdrop": asset(11), "seasons": []any{
+					season(12, 1, episode(14, 1), episode(15, 2)), season(13, 2, s2...)}}}
+		}
+		return map[string]any{"id": id, "downloadCount": 1, "creator": creator("willtong93"),
+			"show": map[string]any{"id": show, "poster": asset(20), "seasons": []any{
+				season(21, 1, episode(22, 1), episode(23, 2))}}}
+	}
+	// Show 194764 (1923) has sets 201 and 202; any other show N has N01 and N02.
+	showSetIDs := func(show int) (int, int) {
+		if show == 194764 {
+			return 201, 202
+		}
+		return show*100 + 1, show*100 + 2
+	}
+	summary := func(set map[string]any) map[string]any {
+		updated := "2026-01-02T03:04:05Z"
+		if extraCard.Load() && set["creator"].(map[string]any)["username"] == "Someone" {
+			updated = "2026-03-04T05:06:07Z" // the complete set just changed
+		}
+		return map[string]any{"id": set["id"], "creator": set["creator"], "downloadCount": set["downloadCount"], "updatedAt": updated}
+	}
+	structure := []any{
+		map[string]any{"seasonNumber": 1, "episodes": []any{map[string]any{"episodeNumber": 1}, map[string]any{"episodeNumber": 2}}},
+		map[string]any{"seasonNumber": 2, "episodes": []any{map[string]any{"episodeNumber": 1}, map[string]any{"episodeNumber": 2}, map[string]any{"episodeNumber": 3}}},
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		n, _ := mediuxHits.LoadOrStore(path, &atomic.Int32{})
+		n.(*atomic.Int32).Add(1)
+		if !strings.HasPrefix(r.Header.Get("User-Agent"), "plex-plugin-mediux/") {
+			w.WriteHeader(http.StatusForbidden) // Cloudflare blocks unnamed clients
+			return
+		}
+		if wait := slowDown.Swap(0); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait)))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"rate.limited","message":"Slow down."}}`))
+			return
+		}
+		if r.URL.RawQuery != "" {
+			w.WriteHeader(http.StatusForbidden) // Mediux refuses query strings
+			return
+		}
+		reply := func(data any) {
+			body, _ := json.Marshal(map[string]any{"data": data})
+			tag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))
+			w.Header().Set("ETag", tag)
+			if r.Header.Get("If-None-Match") == tag {
+				w.WriteHeader(http.StatusNotModified)
+				return
 			}
-		case strings.Contains(body.Query, "exact:movies"):
-			// Exact matches ignore case; "near" holds titles containing the text.
-			var exact []any
-			if strings.EqualFold(fmt.Sprint(body.Variables["q"]), "Dirty Grandpa") {
-				exact = []any{map[string]any{"id": "291870", "title": "Dirty Grandpa", "release_date": "2016-01-22"}}
+			_, _ = w.Write(body)
+		}
+		notFound := func() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"resource.notFound","message":"The requested resource was not found."}}`))
+		}
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		num := func(i int) int {
+			if i >= len(parts) {
+				return -1
 			}
-			data = map[string]any{"exact": exact, "alt": []any{}, "starts": []any{}, "near": []any{
-				map[string]any{"id": "1", "title": "Dirty Grandpa Returns", "release_date": "2030-01-01"},
-				map[string]any{"id": "291870", "title": "Dirty Grandpa", "release_date": "2016-01-22"},
-			}}
-		case strings.Contains(body.Query, "{items:"):
-			// Artwork counts for many titles at once; 1923 has 9 images.
-			items := []any{}
-			if strings.Contains(body.Query, `"194764"`) {
-				items = append(items, map[string]any{"id": "194764", "posters_func": map[string]any{"count": 9}})
+			v, err := strconv.Atoi(parts[i])
+			if err != nil {
+				return -1
 			}
-			data = map[string]any{"items": items}
-		case strings.Contains(body.Query, "collection_sets_by_id"):
-			movie := func(id, title string) map[string]any {
-				return map[string]any{"movie": map[string]any{"id": id, "title": title, "release_date": "2016-01-22"}}
+			return v
+		}
+		switch {
+		case strings.HasPrefix(path, "/assets/original/") || strings.HasPrefix(path, "/assets/jpg/"):
+			w.Header().Set("Content-Type", "image/"+strings.TrimPrefix(path[strings.LastIndexByte(path, '.'):], "."))
+			_, _ = w.Write([]byte("image " + path))
+		case path == "/config":
+			reply(map[string]any{"languages": []any{}})
+		case path == "/movies/291870/sets":
+			reply([]any{summary(movieSets["101"]), summary(movieSets["102"]), summary(movieSets["103"])})
+		case len(parts) == 2 && parts[0] == "movie-set" && movieSets[parts[1]] != nil:
+			reply(movieSets[parts[1]])
+		case path == "/movies/291870":
+			reply(map[string]any{"id": 291870, "title": "Dirty Grandpa", "year": 2016, "releaseDate": "2016-01-22", "collection": nil})
+		case path == "/movies/555":
+			reply(map[string]any{"id": 555, "title": "Dirty Grandpa 2", "year": 2018,
+				"collection": map[string]any{"id": 9000, "title": "Dirty Grandpa Collection"}})
+		case path == "/collections/9000/sets":
+			reply([]any{map[string]any{"id": 77, "creator": creator("BullockBuster"), "downloadCount": 3, "updatedAt": "2026-01-02T03:04:05Z"}})
+		case path == "/collection-set/77":
+			reply(map[string]any{"id": 77, "creator": creator("BullockBuster"), "downloadCount": 3,
+				"collection": map[string]any{"id": 9000, "title": "Dirty Grandpa Collection", "poster": asset(30), "movies": []any{
+					map[string]any{"id": 291870, "title": "Dirty Grandpa", "year": 2016, "poster": asset(31), "backdrop": asset(32)},
+					map[string]any{"id": 555, "title": "Dirty Grandpa 2", "year": 2018, "poster": asset(33)},
+				}}})
+		case len(parts) == 3 && parts[0] == "shows" && parts[2] == "sets" && num(1) > 0:
+			a, b := showSetIDs(num(1))
+			reply([]any{summary(showSet(a, num(1), 1)), summary(showSet(b, num(1), 2))})
+		case len(parts) == 2 && parts[0] == "show-set" && num(1) > 0:
+			id := num(1)
+			switch {
+			case id == 201 || id == 202:
+				reply(showSet(id, 194764, id-200))
+			case id%100 == 1 || id%100 == 2:
+				reply(showSet(id, id/100, id%100))
+			default:
+				notFound()
 			}
-			data = map[string]any{"collection_sets_by_id": map[string]any{
-				"movie_posters":   []any{movie("291870", "Dirty Grandpa"), movie("555", "Dirty Grandpa 2")},
-				"movie_backdrops": []any{movie("291870", "Dirty Grandpa")}}}
-		case strings.Contains(body.Query, "exact:shows"):
-			data = map[string]any{"exact": []any{}, "alt": []any{}, "starts": []any{}, "near": []any{}}
-		case strings.Contains(body.Query, "contributors"):
-			data = map[string]any{"contributors": []any{map[string]any{"username": "willtong93"}}}
+		case len(parts) == 2 && parts[0] == "shows" && num(1) > 0:
+			title := "Show"
+			if num(1) == 194764 {
+				title = "1923"
+			}
+			reply(map[string]any{"id": num(1), "title": title, "year": 2022, "firstAirDate": "2022-12-18", "seasons": structure})
+		case len(parts) == 3 && parts[0] == "shows" && parts[1] == "tvdb":
+			tmdbByTVDB := map[string]string{"416491": "194764", "71173": "501", "73545": "1972"}
+			if id, ok := tmdbByTVDB[parts[2]]; ok {
+				http.Redirect(w, r, srv.URL+"/shows/"+id, http.StatusFound)
+				return
+			}
+			notFound()
+		case path == "/movies" || path == "/shows" || path == "/users":
+			reply([]any{map[string]any{"chunk": 0, "path": path + "/chunks/0", "itemCount": 3, "updatedAt": "2026-01-02T03:04:05Z"}})
+		case path == "/movies/chunks/0":
+			reply([]any{
+				map[string]any{"id": 1, "title": "Dirty Grandpa Returns", "year": 2030, "hasSets": false},
+				map[string]any{"id": 291870, "title": "Dirty Grandpa", "year": 2016, "hasSets": true},
+				map[string]any{"id": 555, "title": "Dirty Grandpa 2", "year": 2018, "hasSets": true},
+			})
+		case path == "/shows/chunks/0":
+			reply([]any{map[string]any{"id": 194764, "title": "1923", "year": 2022, "hasSets": true}})
+		case path == "/users/chunks/0":
+			reply([]any{
+				map[string]any{"username": "MrMagixx", "contentCounts": map[string]any{"sets": 10}},
+				map[string]any{"username": "willtong93", "contentCounts": map[string]any{"sets": 40}},
+				map[string]any{"username": "BillWill", "contentCounts": map[string]any{"sets": 90}},
+			})
+		case len(parts) == 2 && parts[0] == "assets":
+			reply(map[string]any{"id": parts[1], "extension": "png"})
+		case len(parts) == 3 && (parts[2] == "sets" || parts[1] == "tvdb"):
+			notFound() // titles Mediux doesn't have
+		case len(parts) == 2 && parts[0] == "movies" && num(1) > 0:
+			notFound()
 		default:
-			t.Errorf("unexpected query %s", body.Query)
+			t.Errorf("unexpected Mediux request %s", path)
+			w.WriteHeader(http.StatusBadRequest)
 		}
-		// Filtered lookups answer with a list: one item, or none.
-		if m, ok := data.(map[string]any); ok {
-			wrapped := map[string]any{} // fresh: the sample data is shared
-			for k, v := range m {
-				switch {
-				case !strings.HasSuffix(k, "_by_id"):
-					wrapped[k] = v
-				case v == nil:
-					wrapped[k] = []any{}
-				default:
-					wrapped[k] = []any{v}
-				}
-			}
-			data = wrapped
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
+	return srv
 }
 
 func fakeTVmaze() *httptest.Server {
@@ -214,7 +248,6 @@ func newHarness(t *testing.T, edit func(*settings)) *harness {
 		t.Fatal(err)
 	}
 	s := store.get()
-	s.Token = "good-token"
 	s.ApplyMode = "all" // most tests check the artwork rules themselves
 	s.PriorityCreators = []string{"willtong93"}
 	s.ExcludedCreators = []string{"MrMagixx"}
@@ -225,6 +258,11 @@ func newHarness(t *testing.T, edit func(*settings)) *harness {
 		t.Fatal(err)
 	}
 	extraCard.Store(false)
+	slowDown.Store(0)
+	mediuxHits.Clear()
+	oldHost := imageHost
+	imageHost = mx.URL
+	t.Cleanup(func() { imageHost = oldHost })
 	a := newApp(store, t.TempDir())
 	a.mediux.endpoint = mx.URL
 	a.ids.tvmaze = tv.URL
@@ -277,11 +315,12 @@ func metadata(t *testing.T, out map[string]any) []map[string]any {
 	return items
 }
 
+var uuidIn = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// assetOf finds the Mediux image ID in an image address, direct or relayed.
 func assetOf(url any) string {
 	s, _ := url.(string)
-	s = strings.TrimPrefix(s, imageHost)
-	id, _, _ := strings.Cut(s, "?")
-	return id
+	return uuidIn.FindString(s)
 }
 
 func TestMovieMatchUsesFileNameTagAndCreatorPriority(t *testing.T) {
@@ -303,12 +342,13 @@ func TestMovieMatchUsesFileNameTagAndCreatorPriority(t *testing.T) {
 			t.Errorf("artwork-only item must not send %s", field)
 		}
 	}
-	// willtong93 is prioritized, so set-b wins over the more popular set-a.
+	// willtong93 is prioritized, so set 102 wins over the more popular 101.
 	if assetOf(m["thumb"]) != uuid(3) || assetOf(m["art"]) != uuid(4) {
-		t.Errorf("poster/background = %v / %v, want set-b", m["thumb"], m["art"])
+		t.Errorf("poster/background = %v / %v, want set 102", m["thumb"], m["art"])
 	}
-	if !strings.Contains(m["thumb"].(string), "key=jpg") || !strings.Contains(m["thumb"].(string), "v=20260102030405") {
-		t.Errorf("image URL should carry quality and version: %v", m["thumb"])
+	// Images pass through this container by default, with quality and version.
+	if u := m["thumb"].(string); !strings.HasPrefix(u, h.server.URL+"/img/"+uuid(3)+"?") || !strings.Contains(u, "key=jpg") || !strings.Contains(u, "v=20260102030405") {
+		t.Errorf("image URL should be relayed with quality and version: %v", m["thumb"])
 	}
 }
 
@@ -416,7 +456,7 @@ func TestTVKeysAndGrandchildrenPaging(t *testing.T) {
 	}
 }
 
-func TestSettingsKeepTokenAndBlockCrossSite(t *testing.T) {
+func TestSettingsBlockCrossSite(t *testing.T) {
 	h := newHarness(t, nil)
 	body := `{"priority_creators":["a","A","b"],"excluded_creators":[],"season_consistency":"MostComplete","titlecard_consistency":"MostComplete","missing_artwork":"Fallback","quality":"original","image_delivery":"direct","cache_hours":6}`
 	req, _ := http.NewRequest(http.MethodPost, h.server.URL+"/api/settings", strings.NewReader(body))
@@ -431,10 +471,10 @@ func TestSettingsKeepTokenAndBlockCrossSite(t *testing.T) {
 	req, _ = http.NewRequest(http.MethodPost, h.server.URL+"/api/settings", strings.NewReader(body))
 	req.Header.Set("X-Mediux-Settings", "1")
 	out := decode(t, mustDo(t, req))
-	if out["token_configured"] != true || out["api_token"] != nil {
-		t.Fatalf("token must be kept and never returned: %v", out)
+	if _, ok := out["api_token"]; ok {
+		t.Fatalf("Mediux needs no key any more, so none is reported: %v", out)
 	}
-	if s := h.store.get(); s.Token != "good-token" || len(s.PriorityCreators) != 2 || s.Quality != "original" {
+	if s := h.store.get(); len(s.PriorityCreators) != 2 || s.Quality != "original" {
 		t.Fatalf("saved settings: %+v", s)
 	}
 }
@@ -470,7 +510,7 @@ func TestSettingsSurviveRestart(t *testing.T) {
 	dir := t.TempDir()
 	store, _ := loadSettings(dir)
 	s := store.get()
-	s.Token, s.PriorityCreators, s.CacheHours = "secret", []string{"x"}, 3
+	s.PriorityCreators, s.CacheHours = []string{"x"}, 3
 	if err := store.save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +518,7 @@ func TestSettingsSurviveRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := again.get(); g.Token != "secret" || g.CacheHours != 3 || g.PriorityCreators[0] != "x" {
+	if g := again.get(); g.CacheHours != 3 || g.PriorityCreators[0] != "x" {
 		t.Fatalf("reloaded %+v", g)
 	}
 	_ = time.Now
@@ -752,7 +792,7 @@ func TestPlexTokensAndWebhookAreKeptAndHidden(t *testing.T) {
 	req.Header.Set("X-Mediux-Settings", "1")
 	decode(t, mustDo(t, req))
 	s := h.store.get()
-	if s.PlexServers[0].Token != "secret-plex" || s.DiscordWebhook == "" || s.Token != "good-token" {
+	if s.PlexServers[0].Token != "secret-plex" || s.DiscordWebhook == "" {
 		t.Fatalf("secrets not kept: %+v", s)
 	}
 	// Correcting the address with the token left blank keeps the token too.
@@ -789,9 +829,9 @@ func TestPagePickBeatsAuraAndCreatorPriority(t *testing.T) {
 		s.TitlecardConsistency, s.MissingArtwork = modeMostComplete, "KeepExisting"
 		s.SeasonConsistency = modeCreatorPriority // rules alone would say willtong93's set
 	})
-	// AURA pinned set-a's poster; pick MrMagixx's set-c on the page. He is
+	// AURA pinned set 101's poster; pick MrMagixx's set 103 on the page. He is
 	// excluded, but a set you pick yourself still applies.
-	savePick(t, h, map[string]any{"type": "movie", "tmdb": "291870", "title": "Dirty Grandpa", "poster_set": "set-c"})
+	savePick(t, h, map[string]any{"type": "movie", "tmdb": "291870", "title": "Dirty Grandpa", "poster_set": "103"})
 	movie := metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
 	if assetOf(movie["thumb"]) != uuid(6) {
 		t.Errorf("page pick should win over AURA: %v", movie["thumb"])
@@ -799,7 +839,7 @@ func TestPagePickBeatsAuraAndCreatorPriority(t *testing.T) {
 
 	// Title cards: the rules would take the complete set, AURA pinned S1E1
 	// from it too; the page pick is willtong93's partial set.
-	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "titlecard_set": "favorite"})
+	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "titlecard_set": "202"})
 	s1 := metadata(t, h.get(t, "/tv/library/metadata/tmdb-194764-s1?includeChildren=1"))[0]
 	eps := s1["Children"].(map[string]any)["Metadata"].([]any)
 	if got := assetOf(eps[0].(map[string]any)["thumb"]); got != uuid(22) {
@@ -817,13 +857,13 @@ func TestPagePickBeatsAuraAndCreatorPriority(t *testing.T) {
 	if n := len(sets["sets"].([]any)); n != 2 {
 		t.Errorf("want 2 sets listed, got %d", n)
 	}
-	if sets["pick"].(map[string]any)["titlecard_set"] != "favorite" {
+	if sets["pick"].(map[string]any)["titlecard_set"] != "202" {
 		t.Errorf("saved pick not reported: %v", sets["pick"])
 	}
 
 	// With AURA pinning the S1 season poster from the complete set, the page
 	// reports that set as the one in use for season posters.
-	if auto := sets["auto"].(map[string]any); auto["season_set"] != "complete" {
+	if auto := sets["auto"].(map[string]any); auto["season_set"] != "201" {
 		t.Errorf("AURA's season set should show as in use: %v", auto)
 	}
 
@@ -841,7 +881,7 @@ func TestSavingAPickUnlocksAndRefreshesPlex(t *testing.T) {
 		s.PlexServers = []plexServer{{Name: "Unlimited-Primary", URL: plexSrv.URL, Token: "plex-token"}}
 		s.ReplaceLocked = true
 	})
-	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "season_set": "favorite"})
+	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "season_set": "202"})
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		fp.mu.Lock()
@@ -875,7 +915,7 @@ func TestSavingAPickUnlocksAndRefreshesPlex(t *testing.T) {
 	fp.switchedBack = true
 	fp.edits, fp.refreshed = nil, nil
 	fp.mu.Unlock()
-	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "season_set": "complete"})
+	savePick(t, h, map[string]any{"type": "show", "tmdb": "194764", "title": "1923", "season_set": "201"})
 	time.Sleep(300 * time.Millisecond)
 	fp.mu.Lock()
 	if len(fp.edits) != 0 || len(fp.refreshed) != 0 {
@@ -951,7 +991,7 @@ func TestPlexNowShowsCurrentArtworkThroughTheContainer(t *testing.T) {
 func TestCollectionPickCoversEveryMovie(t *testing.T) {
 	h := newHarness(t, nil)
 	// An existing pick for one movie keeps its other parts.
-	if err := h.app.provider.picks.put(userPick{Type: typeMovie, TMDB: "555", Title: "Dirty Grandpa 2", BackSet: "set-a"}); err != nil {
+	if err := h.app.provider.picks.put(userPick{Type: typeMovie, TMDB: "555", Title: "Dirty Grandpa 2", BackSet: "101"}); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(map[string]any{"set_id": "77", "poster": true, "background": true})
@@ -966,7 +1006,7 @@ func TestCollectionPickCoversEveryMovie(t *testing.T) {
 		t.Fatalf("Dirty Grandpa pick: %+v", p)
 	}
 	// The second movie has no collection background, so its own stays.
-	if p := store.get(typeMovie, "555"); p == nil || p.PosterSet != "77" || p.BackSet != "set-a" {
+	if p := store.get(typeMovie, "555"); p == nil || p.PosterSet != "77" || p.BackSet != "101" {
 		t.Fatalf("Dirty Grandpa 2 pick: %+v", p)
 	}
 }
@@ -1155,7 +1195,7 @@ func TestLibraryMergesServersAndChecksMediux(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if counts["show:194764"] != float64(9) || counts["show:424242"] != float64(0) {
+	if counts["show:194764"] != float64(1) || counts["show:424242"] != float64(0) {
 		t.Fatalf("artwork counts: %v", counts)
 	}
 }
@@ -1197,7 +1237,7 @@ func TestReviewModeOnlyApprovedTitlesGetArt(t *testing.T) {
 		t.Errorf("the picker should say AURA's pick is ignored: aura=%v ignored=%v", sets["aura"], sets["aura_ignored"])
 	}
 	// ...and saving sets for the title later keeps it ignored.
-	savePick(t, ha, map[string]any{"type": "movie", "tmdb": "291870", "title": "Dirty Grandpa", "background_set": "set-b"})
+	savePick(t, ha, map[string]any{"type": "movie", "tmdb": "291870", "title": "Dirty Grandpa", "background_set": "102"})
 	if p := ha.app.provider.picks.get(typeMovie, "291870"); p == nil || p.AuraIgnored == "" {
 		t.Errorf("saving a pick dropped the AURA ignore: %+v", p)
 	}
@@ -1243,7 +1283,7 @@ func TestReviewModeOnlyApprovedTitlesGetArt(t *testing.T) {
 	if out["approved"].(float64) != 1 {
 		t.Fatalf("approve: %v", out)
 	}
-	if p := h.app.provider.picks.get(typeMovie, "291870"); p == nil || p.PosterSet != "set-b" || p.BackSet != "set-b" {
+	if p := h.app.provider.picks.get(typeMovie, "291870"); p == nil || p.PosterSet != "102" || p.BackSet != "102" {
 		t.Fatalf("approved pick: %+v", p)
 	}
 	movie = metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
@@ -1274,7 +1314,7 @@ func TestSavingSettingsKeepsFieldsNotSent(t *testing.T) {
 	h := newHarness(t, func(s *settings) { s.ApplyMode = "approved"; s.WatchHours = 6 })
 	postJSON(t, h, "/api/settings", map[string]any{"cache_hours": 3})
 	s := h.store.get()
-	if s.ApplyMode != "approved" || s.WatchHours != 6 || s.CacheHours != 3 || s.Token != "good-token" {
+	if s.ApplyMode != "approved" || s.WatchHours != 6 || s.CacheHours != 3 {
 		t.Fatalf("fields not sent must keep their values: %+v", s)
 	}
 }
@@ -1314,30 +1354,10 @@ func TestFooterReportsUpdates(t *testing.T) {
 	}
 }
 
-func TestArtworkWorksWhenMediuxRefusesLogos(t *testing.T) {
-	h := newHarness(t, nil)
-	forbidFiles.Store(true)
-	t.Cleanup(func() { forbidFiles.Store(false) })
-	movie := metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
-	if assetOf(movie["thumb"]) != uuid(3) {
-		t.Fatalf("artwork should still come through without logos: %v", movie["thumb"])
-	}
-	s1 := metadata(t, h.get(t, "/tv/library/metadata/tmdb-194764-s1"))[0]
-	if s1["thumb"] == nil {
-		t.Errorf("a show's art should still come through without logos: %v", s1)
-	}
-	if !h.app.mediux.logosRefused(keyFingerprint("good-token")) {
-		t.Error("after one refusal, logos should stay off for that key")
-	}
-	if h.app.mediux.logosRefused(keyFingerprint("another-key")) {
-		t.Error("a different key should be asked for logos again")
-	}
-}
-
 func TestTitleMissingFromMediuxIsNotAnError(t *testing.T) {
 	h := newHarness(t, nil)
-	// Mediux refuses a by-id lookup for a title it doesn't have; the
-	// provider must find no sets, not fail.
+	// Mediux answers 404 for a title it doesn't have; the provider must find
+	// no sets, not fail.
 	b, err := h.app.mediux.artwork(context.Background(), typeMovie, "999999")
 	if err != nil {
 		t.Fatalf("a title Mediux doesn't have should not be an error: %v", err)
@@ -1347,9 +1367,249 @@ func TestTitleMissingFromMediuxIsNotAnError(t *testing.T) {
 	}
 }
 
-func TestNullArtworkAnswerIsEmpty(t *testing.T) {
-	b, err := parseBundle(json.RawMessage("null"), typeShow, "1")
-	if err != nil || len(b.Sets) != 0 {
-		t.Errorf("a null answer should mean no sets: %v %v", b, err)
+func TestDirectDeliveryUsesMediuxImageAddresses(t *testing.T) {
+	h := newHarness(t, func(s *settings) { s.ImageDelivery = "direct" })
+	m := metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
+	if m["thumb"] != imageHost+"/assets/jpg/"+uuid(3)+".jpg" {
+		t.Errorf("optimized poster = %v", m["thumb"])
+	}
+	var logo string
+	for _, x := range m["Image"].([]any) {
+		if img := x.(map[string]any); img["type"] == "clearLogo" {
+			logo = img["url"].(string)
+		}
+	}
+	if logo != imageHost+"/assets/original/"+uuid(5)+".png" {
+		t.Errorf("logos keep their original file for transparency: %v", logo)
+	}
+	h = newHarness(t, func(s *settings) { s.ImageDelivery = "direct"; s.Quality = "original" })
+	m = metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
+	if m["thumb"] != imageHost+"/assets/original/"+uuid(3)+".jpg" {
+		t.Errorf("original poster = %v", m["thumb"])
+	}
+}
+
+func TestRelayFetchesTheRightFile(t *testing.T) {
+	h := newHarness(t, func(s *settings) { s.Quality = "original" })
+	m := metadata(t, h.get(t, "/movies/library/metadata/tmdb-291870"))[0]
+	get := func(u string) (string, string) {
+		t.Helper()
+		res, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 {
+			t.Fatalf("%s: status %d %s", u, res.StatusCode, body)
+		}
+		return res.Header.Get("Content-Type"), string(body)
+	}
+	if !strings.Contains(m["thumb"].(string), "ext=jpg") {
+		t.Fatalf("an original relayed image should carry its file type: %v", m["thumb"])
+	}
+	if _, body := get(m["thumb"].(string)); body != "image /assets/original/"+uuid(3)+".jpg" {
+		t.Errorf("relayed original came from %q", body)
+	}
+	if _, body := get(h.server.URL + "/img/" + uuid(3) + "?key=jpg&v=1"); body != "image /assets/jpg/"+uuid(3)+".jpg" {
+		t.Errorf("relayed JPEG came from %q", body)
+	}
+	// An address from before images carried their file type: the type is looked up.
+	if ct, body := get(h.server.URL + "/img/" + uuid(7) + "?v=1"); body != "image /assets/original/"+uuid(7)+".png" || ct != "image/png" {
+		t.Errorf("old relayed address came from %q (%s)", body, ct)
+	}
+	res, err := http.Get(h.server.URL + "/img/not-an-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("only Mediux image IDs are relayed, got %d", res.StatusCode)
+	}
+}
+
+func TestUnchangedSetsAreNotReadAgain(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	if _, err := h.app.mediux.artwork(ctx, typeShow, "194764"); err != nil {
+		t.Fatal(err)
+	}
+	if hits("/show-set/201") != 1 || hits("/shows/194764/sets") != 1 {
+		t.Fatalf("first look: sets list %d, set %d", hits("/shows/194764/sets"), hits("/show-set/201"))
+	}
+	// Asked again: the list is checked, but sets that didn't change aren't read.
+	h.app.mediux.forget(typeShow, "194764")
+	if _, err := h.app.mediux.artwork(ctx, typeShow, "194764"); err != nil {
+		t.Fatal(err)
+	}
+	if hits("/shows/194764/sets") != 2 || hits("/show-set/201") != 1 {
+		t.Fatalf("second look: sets list %d, set %d", hits("/shows/194764/sets"), hits("/show-set/201"))
+	}
+	// A creator adds a title card: only that set is read again.
+	extraCard.Store(true)
+	h.app.mediux.forget(typeShow, "194764")
+	b, err := h.app.mediux.artwork(ctx, typeShow, "194764")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits("/show-set/201") != 2 || hits("/show-set/202") != 1 {
+		t.Fatalf("after the change: set 201 %d, set 202 %d", hits("/show-set/201"), hits("/show-set/202"))
+	}
+	found := false
+	for _, s := range b.Sets {
+		for _, a := range s.Art {
+			found = found || a.ID == uuid(18)
+		}
+	}
+	if !found {
+		t.Error("the new title card should be in the artwork")
+	}
+}
+
+func TestMediuxSlowDownIsWaitedOut(t *testing.T) {
+	h := newHarness(t, nil)
+	slowDown.Store(1) // the next request: wait one second
+	start := time.Now()
+	b, err := h.app.mediux.artwork(context.Background(), typeMovie, "291870")
+	if err != nil || len(b.Sets) != 3 {
+		t.Fatalf("a short pause should be waited out: %v, %d sets", err, len(b.Sets))
+	}
+	if time.Since(start) < 900*time.Millisecond {
+		t.Errorf("the request should have waited for Mediux")
+	}
+}
+
+func TestLongMediuxPauseFailsAndShowsOnOverview(t *testing.T) {
+	h := newHarness(t, nil)
+	slowDown.Store(600) // ten minutes
+	_, err := h.app.mediux.artwork(context.Background(), typeMovie, "291870")
+	if err == nil || !strings.Contains(err.Error(), "slow down") {
+		t.Fatalf("a long pause should fail requests until it's over: %v", err)
+	}
+	// Other requests don't reach Mediux during the pause.
+	before := hits("/shows/194764/sets")
+	if _, err := h.app.mediux.artwork(context.Background(), typeShow, "194764"); err == nil {
+		t.Error("requests during the pause should fail")
+	}
+	if hits("/shows/194764/sets") != before {
+		t.Error("nothing should be sent to Mediux during the pause")
+	}
+	st := h.get(t, "/api/status")
+	if mx := st["mediux"].(map[string]any); mx["paused_until"] == nil {
+		t.Errorf("the Overview should show the pause: %v", mx)
+	}
+}
+
+func TestCreatorSearchUsesTheDirectory(t *testing.T) {
+	h := newHarness(t, nil)
+	out := h.get(t, "/api/creators?q=will")
+	got := fmt.Sprint(out["items"])
+	// Names starting with the text come first, then the busiest creators.
+	if got != "[willtong93 BillWill]" {
+		t.Errorf("creator search = %s", got)
+	}
+}
+
+func TestCollectionSetsReachTheirMovies(t *testing.T) {
+	h := newHarness(t, nil)
+	b, err := h.app.mediux.artwork(context.Background(), typeMovie, "555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Sets) != 1 || b.Sets[0].ID != "77" || b.Sets[0].Collection != "Dirty Grandpa Collection" {
+		t.Fatalf("movie 555 should get the collection set: %+v", b.Sets)
+	}
+	if art := b.Sets[0].Art; len(art) != 1 || art[0].ID != uuid(33) || art[0].Kind != kindPoster {
+		t.Errorf("only this movie's own collection art: %+v", art)
+	}
+	movies, err := h.app.mediux.collectionMovies(context.Background(), "77")
+	if err != nil || len(movies) != 2 || !movies[0].Background || movies[1].Background || !movies[1].Poster {
+		t.Fatalf("collection movies: %+v %v", movies, err)
+	}
+}
+
+func TestTextlessArtHasNoLanguage(t *testing.T) {
+	for code, want := range map[string]string{"xx": "", "": "", "en": "en", "pt-BR": "pt-br", "English": "en"} {
+		if got := mediuxLanguage(code); got != want {
+			t.Errorf("mediuxLanguage(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
+func TestOldMediuxKeyIsDroppedFromSettings(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/settings.json"
+	if err := os.WriteFile(path, []byte(`{"api_token":"old-shared-key","cache_hours":5}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := loadSettings(dir)
+	if err != nil {
+		t.Fatalf("a settings file with the old key should still load: %v", err)
+	}
+	if err := store.save(store.get()); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "old-shared-key") || store.get().CacheHours != 5 {
+		t.Errorf("the old key should be gone and the rest kept: %s", raw)
+	}
+}
+
+func TestHalfReadIndexIsNotTreatedAsComplete(t *testing.T) {
+	h := newHarness(t, nil)
+	// The movie list loads, but its only chunk fails.
+	slowDown.Store(0)
+	mx := h.app.mediux
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/movies" {
+			_, _ = w.Write([]byte(`{"data":[{"path":"/movies/chunks/0","updatedAt":"1","itemCount":3},{"path":"/movies/chunks/1","updatedAt":"1","itemCount":1}]}`))
+			return
+		}
+		if r.URL.Path == "/movies/chunks/0" {
+			_, _ = w.Write([]byte(`{"data":[{"id":291870,"title":"Dirty Grandpa","year":2016,"hasSets":true}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(broken.Close)
+	mx.endpoint = broken.URL
+	ctx := context.Background()
+	if _, err := mx.artworkCounts(ctx, typeMovie, []string{"291870", "555"}); err == nil {
+		t.Fatal("availability must not be answered from a half-read list")
+	}
+	// Searching still works with what was read.
+	list, err := mx.searchMovies(ctx, "Dirty Grandpa")
+	if err != nil || len(list) == 0 || list[0].ID != "291870" {
+		t.Errorf("search from the part that was read: %v %v", list, err)
+	}
+}
+
+func TestFailedIndexLoadWaitsBeforeTryingAgain(t *testing.T) {
+	h := newHarness(t, nil)
+	var asked atomic.Int32
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(down.Close)
+	h.app.mediux.endpoint = down.URL
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if _, err := h.app.mediux.searchShows(ctx, "1923"); err == nil {
+			t.Fatal("search should fail while Mediux is down")
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("Mediux was asked %d times; a failed load should wait a few minutes", n)
+	}
+}
+
+func TestEmptyAnswerIsNotData(t *testing.T) {
+	var list []indexEntry
+	if err := decodeEnvelope("/movies/chunks/0", []byte(`{}`), &list, nil); err == nil {
+		t.Error("an answer without data should be an error")
+	}
+	if err := decodeEnvelope("/movies/chunks/0", []byte(`{"data":[]}`), &list, nil); err != nil {
+		t.Errorf("an empty list is a real answer: %v", err)
 	}
 }

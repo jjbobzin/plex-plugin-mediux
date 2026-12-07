@@ -296,9 +296,7 @@
     <div class="grid2">
       <div class="card">
         <h2>Mediux connection</h2>
-        <p class="lead">Your Mediux API key. It's saved on this server and never shown again.</p>
-        <label for="token">API key</label>
-        <input type="password" id="token" autocomplete="off" placeholder="Paste your Mediux API key">
+        <p class="lead">Mediux's API needs no key: this plugin reads public artwork, the same way AURA does.</p>
         <div class="row" style="margin-top:10px">
           <button type="button" id="checkBtn">Test connection</button>
         </div>
@@ -497,10 +495,10 @@
         <p class="hint">Logos always keep their transparency.</p>
         <label for="delivery">Delivery</label>
         <select id="delivery">
+          <option value="relay">Pass images through this container (recommended)</option>
           <option value="direct">Plex downloads straight from Mediux</option>
-          <option value="relay">Pass images through this container</option>
         </select>
-        <p class="hint">Only switch to pass-through if Plex can't reach Mediux itself.</p>
+        <p class="hint">Passing images through lets Plex pick up an image a creator replaces on Mediux. Mediux's own image addresses never change, so with direct downloads Plex keeps the old copy.</p>
         <label for="cacheHours">Remember Mediux answers for (hours)</label>
         <input type="number" id="cacheHours" min="0" max="168" step="1">
         <p class="hint">0 asks Mediux every time.</p>
@@ -652,7 +650,7 @@
     <span id="footUpdate" hidden></span>
     <span class="spacer"></span>
     <a id="footRepo" href="https://github.com/jjbobzin/plex-plugin-mediux" target="_blank" rel="noopener">GitHub</a>
-    <a href="https://mediux.pro" target="_blank" rel="noopener">Mediux</a>
+    <a href="https://mediux.io" target="_blank" rel="noopener">Mediux</a>
   </div>
 </footer>
 
@@ -808,7 +806,7 @@ function changed() {
   $("savebar").classList.add("show");
   say($("saveMsg"), "You have unsaved changes.");
 }
-for (const id of ["token", "onlyPriority", "quality", "delivery", "cacheHours", "auraDB", "watchHours", "refreshPlex", "discord", "notifyUpdates", "notifyNew", "replaceLocked"]) {
+for (const id of ["onlyPriority", "quality", "delivery", "cacheHours", "auraDB", "watchHours", "refreshPlex", "discord", "notifyUpdates", "notifyNew", "replaceLocked"]) {
   $(id).addEventListener("input", changed);
   $(id).addEventListener("change", changed);
 }
@@ -819,8 +817,6 @@ function fill(s) {
   excluded = [...(s.excluded_creators || [])];
   servers = (s.plex_servers || []).map((p) => ({ name: p.name, url: p.url, token: "", has_token: p.has_token }));
   clearDiscord = false;
-  $("token").value = "";
-  $("token").placeholder = s.token_configured ? "Saved. Leave blank to keep it" : "Paste your Mediux API key";
   $("onlyPriority").checked = !!s.only_priority_creators;
   setRadio("seasonMode", s.season_consistency);
   setRadio("cardMode", s.titlecard_consistency);
@@ -846,7 +842,6 @@ function fill(s) {
 
 function collect() {
   return {
-    api_token: $("token").value.trim(),
     priority_creators: creators,
     excluded_creators: excluded,
     only_priority_creators: $("onlyPriority").checked,
@@ -1054,9 +1049,8 @@ $("clearDiscord").onclick = () => {
 $("checkBtn").onclick = async () => {
   say($("checkMsg"), "Testing…");
   try {
-    const typed = $("token").value.trim();
-    const data = await api("/api/check", { method: "POST", body: JSON.stringify({ api_token: typed }) });
-    say($("checkMsg"), data.status + (typed ? " Save to keep this key." : ""), true);
+    const data = await api("/api/check", { method: "POST", body: "{}" });
+    say($("checkMsg"), data.status, true);
   } catch (e) { say($("checkMsg"), e.message, false); }
 };
 
@@ -1090,10 +1084,15 @@ async function refreshStatus() {
   $("statErrors").textContent = t["error"] || 0;
   $("statSince").textContent = "Counted since the container started " + ago(st.started) + ".";
 
-  const m = st.token_configured;
-  dot($("chipMediuxDot"), m ? "good" : "bad"); dot($("stMediuxDot"), m ? "good" : "bad");
-  $("chipMediux").textContent = m ? "Mediux key saved" : "No Mediux key";
-  $("stMediux").textContent = m ? "API key saved. Use Test connection to check it." : "Add your API key to start.";
+  const mx = st.mediux || {};
+  let mxState, mxChip, mxText;
+  if (mx.paused_until) { mxState = "warn"; mxChip = "Mediux: waiting"; mxText = "Mediux asked the plugin to slow down. It asks again at " + new Date(mx.paused_until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "."; }
+  else if (mx.last_error) { mxState = "bad"; mxChip = "Mediux: problem"; mxText = "Last request failed " + ago(mx.error_at) + ": " + mx.last_error; }
+  else if (mx.last_ok) { mxState = "good"; mxChip = "Mediux connected"; mxText = "Answered " + ago(mx.last_ok) + ". No key needed."; }
+  else { mxState = ""; mxChip = "Mediux"; mxText = "No requests yet. Use Test connection to check it."; }
+  dot($("chipMediuxDot"), mxState); dot($("stMediuxDot"), mxState);
+  $("chipMediux").textContent = mxChip;
+  $("stMediux").textContent = mxText;
 
   const a = st.aura || {};
   let auraText, auraState;

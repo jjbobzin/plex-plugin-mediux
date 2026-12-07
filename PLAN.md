@@ -23,8 +23,10 @@ one movie (Dirty Grandpa) and one show (1923):
   that has it. When the test sent a date, it overwrote the real one.
 - **Plex sends no TMDB/IMDb/TVDB ID**, only the title, year and file name. For
   TV it sends just `Season 02/<file name>`, not the show's folder.
-- **Changed artwork needs a new address**, or Plex keeps the old image. Mediux
-  addresses already include a version number that changes with the artwork.
+- **Changed artwork needs a new address**, or Plex keeps the old image. Mediux's
+  old image addresses (until Dec 2026) could carry a version number; its new
+  image host refuses one, so the container now adds the version to its own
+  pass-through addresses.
 - **The image picker shows only the top provider's images.** With ours on
   top, Plex's own poster choices disappear from Edit → Poster.
 - **Plex asks for show episodes per season** and passes an episode order
@@ -36,11 +38,14 @@ one movie (Dirty Grandpa) and one show (1923):
 
 1. Plex scans or refreshes an item and asks our provider about it.
 2. The provider works out which movie or show it is (see "Finding the item").
-3. It asks Mediux for every artwork set for that item, using your Mediux token.
+3. It asks Mediux for every artwork set for that item. Since Dec 2026 this uses
+   Mediux's public API (api.mediux.io), which needs no key.
 4. It picks the artwork by your rules (creator priority, exclusions,
    consistency settings) and hands Plex only the image addresses.
-5. Plex downloads the images straight from Mediux. Your token is never in an
-   image address.
+5. Plex downloads the images through the container (or, if you choose,
+   straight from Mediux's image host, img.mediux.io). Through the container,
+   each image address carries the image's version, so Plex notices when a
+   creator replaces one; Mediux's own addresses can't carry it.
 
 It runs as one Docker container on Unraid, deployed with Dockhand. Plex reaches
 it inside your network at `http://<server-ip>:32600`, so nothing is exposed to
@@ -70,7 +75,6 @@ are proposals; tell me what you'd change.
 
 | Setting | Proposed default | What it does |
 |---|---|---|
-| Mediux API token | (required) | Your key to Mediux. Saved privately, never shown again. |
 | Creator priority | willtong93, r3draid3r04, Pejamas, fwlolx, tallinex | Top creator wins when several have artwork. |
 | Excluded creators | MrMagixx, CmdrRiker | Never used. |
 | Only use prioritized creators | Off | When on, creators outside your list are ignored. |

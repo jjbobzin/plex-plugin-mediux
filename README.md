@@ -1,6 +1,6 @@
 # plex-plugin-mediux
 
-Automatic [Mediux](https://mediux.pro) artwork for Plex: movie and show posters,
+Automatic [Mediux](https://mediux.io) artwork for Plex: movie and show posters,
 backgrounds, logos, season posters and episode title cards, chosen by your
 preferred Mediux creators.
 
@@ -18,10 +18,9 @@ been tested so far.
    for example as a new stack in Dockhand or Portainer. It publishes port
    `38600` and keeps its settings in `/mnt/cache/appdata/plex-plugin-mediux`
    (change the left side of the volume to your own appdata location).
-2. **Open the settings page** at `http://<server-ip>:38600` and paste your
-   Mediux API token (from your account settings on mediux.pro). Choose your
-   creators and artwork options, then save. Nothing is configured through
-   environment variables or files.
+2. **Open the settings page** at `http://<server-ip>:38600`. Choose your
+   creators and artwork options, then save. Mediux's API needs no key, and
+   nothing is configured through environment variables or files.
 3. **Add the providers in Plex:** Settings → Metadata Agents → Add Provider,
    once with `http://<server-ip>:38600/movies` and once with
    `http://<server-ip>:38600/tv`.
@@ -35,9 +34,14 @@ Plex reads the movie or show ID from TMDB/TVDB tags in file names, such as
 `{tmdb-291870}` from Radarr or Sonarr naming. Without a tag it falls back to
 an exact title and year match.
 
+Plex downloads each image through the container by default (Artwork tab →
+Images → Delivery). That way an image a creator replaces on Mediux reaches
+Plex too: Mediux's own image addresses never change, so Plex would keep the
+old copy.
+
 **Opening the settings page from outside your home network:** put it behind a
 reverse proxy that asks for a login (Pangolin, Authelia, Cloudflare Access and
-so on). The page holds your Mediux key, so don't expose it without one. Plex
+so on). The page holds your Plex server tokens, so don't expose it without one. Plex
 keeps using the local `http://<server-ip>:38600/...` addresses either way.
 
 ## What else it does

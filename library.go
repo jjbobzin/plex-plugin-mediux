@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -257,7 +256,7 @@ func (a *availability) begin(keys []string) []string {
 	return due
 }
 
-// run looks the due titles up, a hundred per Mediux query.
+// run looks the due titles up in Mediux's title index, a hundred at a time.
 func (a *availability) run(ctx context.Context, m *mediuxClient, due []string) {
 	byType := map[mediaType][]string{}
 	for _, k := range due {
@@ -284,36 +283,4 @@ func (a *availability) run(ctx context.Context, m *mediuxClient, due []string) {
 	a.prog.Running, a.prog.LastRun, a.prog.Error = false, time.Now(), failure
 	a.mu.Unlock()
 	a.save()
-}
-
-// artworkCounts asks Mediux how many images it has for many titles at once.
-// Titles Mediux doesn't know count as 0.
-func (c *mediuxClient) artworkCounts(ctx context.Context, typ mediaType, ids []string) (map[string]int, error) {
-	collection := "movies"
-	if typ == typeShow {
-		collection = "shows"
-	}
-	quoted := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if numericID(id) { // IDs go into the query text, so only digits
-			quoted = append(quoted, `"`+id+`"`)
-		}
-	}
-	q := fmt.Sprintf(`{items:%s(limit:-1,filter:{id:{_in:[%s]}}){id posters_func{count}}}`, collection, strings.Join(quoted, ","))
-	var out struct {
-		Items []struct {
-			ID      string `json:"id"`
-			Posters struct {
-				Count int `json:"count"`
-			} `json:"posters_func"`
-		} `json:"items"`
-	}
-	if err := c.query(ctx, collection+" artwork counts", q, nil, &out); err != nil {
-		return nil, err
-	}
-	counts := map[string]int{}
-	for _, it := range out.Items {
-		counts[it.ID] = it.Posters.Count
-	}
-	return counts, nil
 }

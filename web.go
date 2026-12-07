@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -68,7 +69,7 @@ func (ui *webUI) routes(mux *http.ServeMux) {
 func (ui *webUI) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https://images.mediux.io data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https://img.mediux.io data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
 	w.Write(settingsPage)
 }
 
@@ -99,10 +100,8 @@ type publicServer struct {
 // publicSettings is what the page sees: secrets are replaced by "is it set".
 type publicSettings struct {
 	settings
-	Token             string         `json:"api_token,omitempty"`
 	PlexServers       []publicServer `json:"plex_servers"`
 	DiscordWebhook    string         `json:"discord_webhook,omitempty"`
-	TokenConfigured   bool           `json:"token_configured"`
 	DiscordConfigured bool           `json:"discord_configured"`
 	Version           string         `json:"version"`
 }
@@ -110,7 +109,7 @@ type publicSettings struct {
 func (ui *webUI) getSettings(w http.ResponseWriter, _ *http.Request) {
 	s := ui.settings.get()
 	out := publicSettings{settings: s, PlexServers: []publicServer{},
-		TokenConfigured: strings.TrimSpace(s.Token) != "", DiscordConfigured: s.DiscordWebhook != "", Version: version}
+		DiscordConfigured: s.DiscordWebhook != "", Version: version}
 	for _, p := range s.PlexServers {
 		out.PlexServers = append(out.PlexServers, publicServer{p.Name, p.URL, p.Token != ""})
 	}
@@ -124,10 +123,9 @@ func (ui *webUI) saveSettings(w http.ResponseWriter, r *http.Request) {
 	// older page left open, say) keep their values.
 	in := struct {
 		settings
-		ClearToken   bool `json:"clear_token"`
 		ClearDiscord bool `json:"clear_discord"`
 	}{settings: current}
-	in.Token, in.DiscordWebhook = "", "" // secrets only change when sent
+	in.DiscordWebhook = "" // secrets only change when sent
 	in.PlexServers = nil
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "could not read settings"})
@@ -137,11 +135,7 @@ func (ui *webUI) saveSettings(w http.ResponseWriter, r *http.Request) {
 		in.PlexServers = current.PlexServers
 	}
 	next := in.settings
-	// Blank secrets mean "keep the saved one".
-	next.Token = strings.TrimSpace(next.Token)
-	if next.Token == "" && !in.ClearToken {
-		next.Token = current.Token
-	}
+	// A blank webhook means "keep the saved one".
 	next.DiscordWebhook = strings.TrimSpace(next.DiscordWebhook)
 	if next.DiscordWebhook == "" && !in.ClearDiscord {
 		next.DiscordWebhook = current.DiscordWebhook
@@ -179,21 +173,9 @@ func (ui *webUI) saveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ui *webUI) check(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Token string `json:"api_token"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&in)
-	token := strings.TrimSpace(in.Token)
-	if token == "" {
-		token = ui.settings.get().Token
-	}
-	if strings.TrimSpace(token) == "" {
-		writeJSON(w, 400, map[string]string{"error": "Enter your Mediux API token first."})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := ui.provider.mediux.checkToken(ctx, token); err != nil {
+	if err := ui.provider.mediux.checkConnection(ctx); err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
@@ -205,12 +187,12 @@ func (ui *webUI) status(w http.ResponseWriter, _ *http.Request) {
 	auraStatus, _ := ui.provider.aura.snapshot()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{
-		"version":          version,
-		"started":          ui.started,
-		"token_configured": strings.TrimSpace(ui.settings.get().Token) != "",
-		"totals":           ui.activity.totals(),
-		"aura":             auraStatus,
-		"watch":            ui.provider.watch.snapshot(),
+		"version": version,
+		"started": ui.started,
+		"mediux":  ui.provider.mediux.health(),
+		"totals":  ui.activity.totals(),
+		"aura":    auraStatus,
+		"watch":   ui.provider.watch.snapshot(),
 	})
 }
 
@@ -220,11 +202,13 @@ func (ui *webUI) creators(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "Type 2 to 80 characters."})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	// The first search reads Mediux's creators directory, which takes a moment.
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	names, err := ui.provider.mediux.creators(ctx, q)
 	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": "Creator search failed. Check the saved Mediux token."})
+		log.Printf("creator search: %v", err)
+		writeJSON(w, 502, map[string]string{"error": "Creator search failed: Mediux didn't answer. Try again in a minute."})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": names})
@@ -428,27 +412,41 @@ func (ui *webUI) preview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"tmdb": tmdb, "how": how, "images": images})
 }
 
-// relayImage fetches a Mediux image for Plex, used only when image delivery
-// is set to "relay" (for networks where Plex cannot reach Mediux directly).
+// relayImage fetches a Mediux image for Plex when image delivery is set to
+// pass images through this container. Its address carries the image's
+// version, which Mediux's own image addresses can't, so Plex downloads an
+// image again when a creator replaces it.
 func (ui *webUI) relayImage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !assetID.MatchString(id) {
 		http.NotFound(w, r)
 		return
 	}
-	q := url.Values{}
-	if v := r.URL.Query().Get("key"); v == "jpg" {
-		q.Set("key", v)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	q := r.URL.Query()
+	target := imageHost + "/assets/jpg/" + id + ".jpg"
+	if q.Get("key") != "jpg" {
+		ext := strings.ToLower(q.Get("ext"))
+		if !imageExt.MatchString(ext) {
+			// An address made before images carried their file type. A JPEG
+			// stand-in would lose a logo's transparency, so a failed lookup
+			// is an error Plex retries.
+			found, err := ui.provider.mediux.assetExt(ctx, id)
+			if err != nil {
+				http.Error(w, "couldn't look up the image on Mediux", http.StatusBadGateway)
+				return
+			}
+			ext = found
+		}
+		target = imageHost + "/assets/original/" + id + "." + ext
 	}
-	if v := r.URL.Query().Get("v"); v != "" && len(v) <= 14 {
-		q.Set("v", v)
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, imageHost+id+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		http.Error(w, "bad request", 400)
 		return
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; plex-plugin-mediux)")
+	req.Header.Set("User-Agent", "plex-plugin-mediux/"+version)
 	res, err := ui.relay.Do(req)
 	if err != nil {
 		http.Error(w, "Mediux unavailable", http.StatusBadGateway)
@@ -466,7 +464,7 @@ func (ui *webUI) relayImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	if _, err := io.Copy(w, io.LimitReader(res.Body, 40<<20)); err != nil && !errors.Is(err, context.Canceled) {
+	if _, err := io.Copy(w, io.LimitReader(res.Body, 60<<20)); err != nil && !errors.Is(err, context.Canceled) {
 		return
 	}
 }
