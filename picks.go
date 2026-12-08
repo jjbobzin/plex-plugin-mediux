@@ -1,7 +1,7 @@
 package main
 
 // Picks: which artwork wins for a title, in this order:
-//  1. a set you picked on the settings page (Sets tab)
+//  1. a set you picked on the settings page (a title's page, Use this set)
 //  2. a set you saved in AURA (if AURA.db is connected)
 //  3. creator priority and the consistency rules
 //

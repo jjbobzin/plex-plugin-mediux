@@ -90,7 +90,7 @@ func (d *discord) flush(ctx context.Context) {
 	d.mu.Unlock()
 	if dropped > 0 {
 		batch = append(batch, discordEmbed{Title: fmt.Sprintf("…and %d more", dropped),
-			Description: "More artwork changes than fit in a message. See the Log tab on the settings page."})
+			Description: "More artwork changes than fit in a message. See Activity on the settings page."})
 	}
 	if len(batch) == 0 {
 		return

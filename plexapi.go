@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -45,8 +46,9 @@ func builtInAgent(agent string) bool {
 }
 
 type plexIndex struct {
-	built time.Time
-	items map[string][]plexRef // "movie:603" -> where it is on this server
+	built   time.Time
+	items   map[string][]plexRef // "movie:603" -> where it is on this server
+	machine string               // the server's Plex ID, for "Open in Plex" links
 }
 
 type plexClient struct {
@@ -111,7 +113,19 @@ func (pc *plexClient) index(ctx context.Context, srv plexServer, maxAge time.Dur
 	if err != nil {
 		return nil, err
 	}
-	built := &plexIndex{built: time.Now(), items: map[string][]plexRef{}}
+	built := &plexIndex{built: time.Now(), items: map[string][]plexRef{}, machine: srv.Machine}
+	if built.machine == "" { // added by hand: ask the server for its ID
+		var id struct {
+			MediaContainer struct {
+				MachineIdentifier string `json:"machineIdentifier"`
+			} `json:"MediaContainer"`
+		}
+		idCtx, done := context.WithTimeout(ctx, 5*time.Second)
+		if pc.do(idCtx, srv, http.MethodGet, "/identity", &id) == nil {
+			built.machine = id.MediaContainer.MachineIdentifier
+		}
+		done()
+	}
 	for _, d := range sections {
 		if d.Type == "movie" || d.Type == "show" {
 			log.Printf("Plex %s: library %q uses agent %s, agent group %q: %s", srv.Name, d.Title, d.Agent, d.Group,
@@ -167,7 +181,7 @@ type refreshResult struct {
 	Skipped []string // "Movies on Unlimited-Primary": libraries not on a custom agent
 }
 
-// describe turns a refresh result into words for the Log.
+// describe turns a refresh result into words for Activity.
 func (r refreshResult) describe() string {
 	var parts []string
 	if len(r.Asked) > 0 {
@@ -523,10 +537,14 @@ func plexImageURL(server int, path string, w, h int) string {
 	return fmt.Sprintf("/api/plex-image?s=%d&w=%d&h=%d&p=%s", server, w, h, url.QueryEscape(path))
 }
 
+// collectionThumb is the picture Plex makes for a collection that has no
+// poster of its own: a grid of its movies' posters.
+var collectionThumb = regexp.MustCompile(`^/library/collections/[0-9]{1,12}/composite/[0-9]{1,14}$`)
+
 // image fetches a resized image from a Plex server through its photo
 // transcoder. Only library artwork paths are allowed.
 func (pc *plexClient) image(ctx context.Context, srv plexServer, path string, w, h int) (*http.Response, error) {
-	if !strings.HasPrefix(path, "/library/metadata/") || strings.Contains(path, "..") {
+	if !(strings.HasPrefix(path, "/library/metadata/") || collectionThumb.MatchString(path)) || strings.Contains(path, "..") {
 		return nil, errors.New("not a library image")
 	}
 	q := url.Values{}

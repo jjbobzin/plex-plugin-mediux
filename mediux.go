@@ -62,7 +62,9 @@ type artwork struct {
 
 type set struct {
 	ID, Creator string
-	Popularity  float64 // downloads, which Mediux (and AURA) now rank sets by
+	Title       string    // the set's name on Mediux
+	Updated     time.Time // when the creator last changed it
+	Popularity  float64   // downloads, which Mediux (and AURA) now rank sets by
 	Art         []artwork
 	Collection  string // collection name, for collection sets
 }
@@ -141,6 +143,7 @@ type mediuxClient struct {
 	collectionCache map[string]collectionEntry
 
 	shows, movies *chunkedIndex[indexEntry]
+	collections   *chunkedIndex[indexEntry] // movie collections, for the Collections page
 	creatorDir    *chunkedIndex[creatorEntry]
 
 	availMu  sync.Mutex
@@ -167,6 +170,7 @@ func newMediuxClient(store *settingsStore) *mediuxClient {
 		availGen:        map[mediaType]int{},
 		shows:           &chunkedIndex[indexEntry]{path: "/shows", every: 6 * time.Hour},
 		movies:          &chunkedIndex[indexEntry]{path: "/movies", every: 6 * time.Hour},
+		collections:     &chunkedIndex[indexEntry]{path: "/collections", every: 6 * time.Hour},
 		creatorDir:      &chunkedIndex[creatorEntry]{path: "/users", every: 24 * time.Hour},
 	}
 	store.onChange(c.invalidate)
@@ -549,7 +553,7 @@ func (c *mediuxClient) pausedUntil() time.Time {
 	return c.paused
 }
 
-// ---- health, for the Overview tab ------------------------------------------
+// ---- health, for the Dashboard ---------------------------------------------
 
 func (c *mediuxClient) noteOK() {
 	c.healthMu.Lock()
@@ -852,7 +856,8 @@ func (c *mediuxClient) movieCollectionSets(ctx context.Context, movieID string) 
 // setOf turns one set's images for one title into a candidate set.
 func setOf(s apiSet, e *apiEntity, collection string) set {
 	id := string(s.ID)
-	out := set{ID: id, Creator: s.Creator.Username, Popularity: float64(s.DownloadCount), Collection: collection}
+	out := set{ID: id, Creator: s.Creator.Username, Title: strings.TrimSpace(s.Title), Popularity: float64(s.DownloadCount), Collection: collection}
+	out.Updated, _ = time.Parse(time.RFC3339Nano, s.UpdatedAt)
 	add := func(img *apiImage, kind string, season, episode int) {
 		if img == nil || !assetID.MatchString(img.ID) {
 			return
@@ -1010,7 +1015,7 @@ type indexChunk[T any] struct {
 	entries []T
 }
 
-var chunkPath = regexp.MustCompile(`^/(shows|movies|users)/chunks/[A-Za-z0-9_-]{1,32}$`)
+var chunkPath = regexp.MustCompile(`^/(shows|movies|collections|users)/chunks/[A-Za-z0-9_-]{1,32}$`)
 
 // ensure makes sure the index is loaded. A first load is waited for; a stale
 // index is read again in the background while the old one keeps answering.

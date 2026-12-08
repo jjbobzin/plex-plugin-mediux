@@ -127,6 +127,10 @@ func fakeMediux(t *testing.T) *httptest.Server {
 			}
 			_, _ = w.Write(body)
 		}
+		replyMeta := func(data, meta any) {
+			body, _ := json.Marshal(map[string]any{"data": data, "meta": meta})
+			_, _ = w.Write(body)
+		}
 		notFound := func() {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"resource.notFound","message":"The requested resource was not found."}}`))
@@ -161,7 +165,7 @@ func fakeMediux(t *testing.T) *httptest.Server {
 			reply([]any{map[string]any{"id": 77, "creator": creator("BullockBuster"), "downloadCount": 3, "updatedAt": "2026-01-02T03:04:05Z"}})
 		case path == "/collection-set/77":
 			reply(map[string]any{"id": 77, "creator": creator("BullockBuster"), "downloadCount": 3,
-				"collection": map[string]any{"id": 9000, "title": "Dirty Grandpa Collection", "poster": asset(30), "movies": []any{
+				"collection": map[string]any{"id": 9000, "title": "Dirty Grandpa Collection", "poster": asset(30), "backdrop": asset(34), "movies": []any{
 					map[string]any{"id": 291870, "title": "Dirty Grandpa", "year": 2016, "poster": asset(31), "backdrop": asset(32)},
 					map[string]any{"id": 555, "title": "Dirty Grandpa 2", "year": 2018, "poster": asset(33)},
 				}}})
@@ -191,7 +195,39 @@ func fakeMediux(t *testing.T) *httptest.Server {
 				return
 			}
 			notFound()
-		case path == "/movies" || path == "/shows" || path == "/users":
+		case path == "/collections/9000":
+			reply(map[string]any{"id": 9000, "title": "Dirty Grandpa Collection", "year": 2016, "movies": []any{
+				map[string]any{"id": 291870, "title": "Dirty Grandpa", "year": 2016},
+				map[string]any{"id": 555, "title": "Dirty Grandpa 2", "year": 2018},
+				map[string]any{"id": 999, "title": "Dirty Grandpa 3", "year": 2031}}})
+		case path == "/collections/chunks/0":
+			reply([]any{
+				// The same name twice: the lower ID wins every time.
+				map[string]any{"id": 9500, "title": "Dirty Grandpa Collection", "year": 2020, "hasSets": true},
+				map[string]any{"id": 9000, "title": "Dirty Grandpa Collection", "year": 2016, "hasSets": true},
+				map[string]any{"id": 9200, "title": "Action Movies", "hasSets": false},
+			})
+		case path == "/feeds/media-sets" || path == "/feeds/media-sets/2026-12-06":
+			now := time.Now().UTC()
+			entry := func(kind string, id int, entity string, eid int, title string, created, updated time.Time) map[string]any {
+				return map[string]any{"kind": kind, "id": id, "title": "", "creator": creator("willtong93"),
+					"createdAt": created.Format(time.RFC3339Nano), "updatedAt": updated.Format(time.RFC3339Nano),
+					"entity": map[string]any{"kind": entity, "id": eid, "title": title, "year": 2016}}
+			}
+			if path == "/feeds/media-sets" {
+				replyMeta([]any{
+					entry("movieSet", 102, "movie", 291870, "Dirty Grandpa", now.Add(-2*time.Hour), now.Add(-time.Hour)),
+					entry("showSet", 99901, "show", 424242, "Not Yours", now, now),
+					entry("collectionSet", 77, "collection", 9000, "Dirty Grandpa Collection", now, now),
+				}, map[string]any{"date": now.Format("2006-01-02"), "previous": "/feeds/media-sets/2026-12-06"})
+				return
+			}
+			// An earlier day: an old set changed, and a "previous" link that
+			// isn't Mediux's own address is never followed.
+			replyMeta([]any{
+				entry("movieSet", 103, "movie", 555, "Dirty Grandpa 2", now.AddDate(0, -2, 0), now.Add(-30*time.Hour)),
+			}, map[string]any{"date": "2026-12-06", "truncated": true, "previous": "https://example.com/feeds/media-sets/2026-12-05"})
+		case path == "/movies" || path == "/shows" || path == "/users" || path == "/collections":
 			reply([]any{map[string]any{"chunk": 0, "path": path + "/chunks/0", "itemCount": 3, "updatedAt": "2026-01-02T03:04:05Z"}})
 		case path == "/movies/chunks/0":
 			reply([]any{
@@ -852,7 +888,7 @@ func TestPagePickBeatsAuraAndCreatorPriority(t *testing.T) {
 		t.Errorf("S2E1 should fall back to the rules, got %v", e["thumb"])
 	}
 
-	// The Sets tab lists every set and shows the saved pick.
+	// The title page lists every set and shows the saved pick.
 	sets := h.get(t, "/api/sets?type=show&q=194764")
 	if n := len(sets["sets"].([]any)); n != 2 {
 		t.Errorf("want 2 sets listed, got %d", n)

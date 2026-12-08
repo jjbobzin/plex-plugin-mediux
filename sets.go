@@ -1,6 +1,6 @@
 package main
 
-// The Sets tab: every Mediux set for a title, side by side, and saving the
+// A title's page: every Mediux set for a title, side by side, and saving the
 // set you want for each part of the artwork.
 
 import (
@@ -24,7 +24,9 @@ type setImage struct {
 
 type setCard struct {
 	ID         string     `json:"id"`
+	Name       string     `json:"name,omitempty"`
 	Creator    string     `json:"creator"`
+	Updated    time.Time  `json:"updated,omitzero"`
 	Popularity float64    `json:"popularity"`
 	Favorite   int        `json:"favorite,omitempty"` // 1-based rank in creator priority
 	Excluded   bool       `json:"excluded,omitempty"`
@@ -44,7 +46,8 @@ func setsFor(b bundle, cfg settings) []setCard {
 	priority, excluded := rankMap(cfg.PriorityCreators), rankMap(cfg.ExcludedCreators)
 	out := []setCard{}
 	for _, s := range b.Sets {
-		c := setCard{ID: s.ID, Creator: s.Creator, Popularity: s.Popularity, Seasons: []setImage{}, Cards: []setImage{}, Collection: s.Collection}
+		c := setCard{ID: s.ID, Name: s.Title, Creator: s.Creator, Updated: s.Updated, Popularity: s.Popularity,
+			Seasons: []setImage{}, Cards: []setImage{}, Collection: s.Collection}
 		if r, ok := priority[strings.ToLower(s.Creator)]; ok {
 			c.Favorite = r + 1
 		}
@@ -125,7 +128,7 @@ type pickParts struct {
 	Card       string `json:"titlecard_set"`
 }
 
-// sets answers the Sets tab: GET /api/sets?type=show&q=1923
+// sets answers a title's page: GET /api/sets?type=show&q=1923
 func (ui *webUI) sets(w http.ResponseWriter, r *http.Request) {
 	kind := mediaType(r.URL.Query().Get("type"))
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -199,6 +202,8 @@ func (ui *webUI) savePick(w http.ResponseWriter, r *http.Request) {
 		TMDB  string    `json:"tmdb"`
 		Title string    `json:"title"`
 		Year  int       `json:"year"`
+		// NoRefresh saves the pick without asking Plex to refresh now.
+		NoRefresh bool `json:"no_refresh"`
 		pickParts
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
@@ -247,9 +252,14 @@ func (ui *webUI) savePick(w http.ResponseWriter, r *http.Request) {
 		what = "Pick removed"
 	}
 	cfg := ui.settings.get()
+	if in.NoRefresh {
+		ui.activity.add(string(p.Type), label, "picked", what+"; Plex gets it at its next refresh")
+		writeJSON(w, 200, map[string]string{"status": what + ". Plex gets it the next time it refreshes the title."})
+		return
+	}
 	if !cfg.RefreshPlex || !hasPlexToken(cfg.PlexServers) {
 		ui.activity.add(string(p.Type), label, "picked", what+"; refresh the title in Plex to see it")
-		writeJSON(w, 200, map[string]string{"status": what + ". Refresh the title in Plex to see it, or add your Plex servers on Watch & notify to do that automatically."})
+		writeJSON(w, 200, map[string]string{"status": what + ". Refresh the title in Plex to see it, or add your Plex servers under Settings, Plex servers, to do that automatically."})
 		return
 	}
 	// Refresh in the background: unlocking a long show can take a while.
@@ -270,7 +280,9 @@ func (ui *webUI) savePick(w http.ResponseWriter, r *http.Request) {
 	if cfg.ReplaceLocked {
 		note = " Locked artwork will be replaced."
 	}
-	writeJSON(w, 200, map[string]string{"status": fmt.Sprintf("%s. Asking Plex to refresh %s now.%s The Log shows the result.", what, label, note)})
+	// refreshing tells the page to watch Activity for this label's result.
+	writeJSON(w, 200, map[string]any{"status": fmt.Sprintf("%s. Asking Plex to refresh %s now.%s Activity shows the result.", what, label, note),
+		"refreshing": true, "label": label})
 }
 
 func hasPlexToken(servers []plexServer) bool {
@@ -415,6 +427,7 @@ func (ui *webUI) saveCollectionPick(w http.ResponseWriter, r *http.Request) {
 		SetID      string `json:"set_id"`
 		Poster     bool   `json:"poster"`
 		Background bool   `json:"background"`
+		NoRefresh  bool   `json:"no_refresh"` // save the picks only
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil || !numericID(in.SetID) || !(in.Poster || in.Background) {
 		writeJSON(w, 400, map[string]string{"error": "choose a collection set and what to use it for"})
@@ -422,32 +435,14 @@ func (ui *webUI) saveCollectionPick(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	movies, err := ui.provider.mediux.collectionMovies(ctx, in.SetID)
+	picked, kept, err := ui.pickCollectionMovies(ctx, in.SetID, in.Poster, in.Background)
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
-	var picked []userPick
-	for _, m := range movies {
-		p := userPick{Type: typeMovie, TMDB: m.TMDB, Title: m.Title, Year: m.Year}
-		if old := ui.provider.picks.get(typeMovie, m.TMDB); old != nil {
-			p = *old
-		}
-		changed := false
-		if in.Poster && m.Poster {
-			p.PosterSet, changed = in.SetID, true
-		}
-		if in.Background && m.Background {
-			p.BackSet, changed = in.SetID, true
-		}
-		if !changed {
-			continue
-		}
-		if err := ui.provider.picks.put(p); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		picked = append(picked, p)
+	if len(picked) == 0 && kept > 0 {
+		writeJSON(w, 400, map[string]string{"error": "every movie this set covers is set to keep Plex's art"})
+		return
 	}
 	if len(picked) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "this collection set has no artwork of that kind"})
@@ -459,23 +454,14 @@ func (ui *webUI) saveCollectionPick(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := ui.settings.get()
 	status := fmt.Sprintf("Saved for %s: %s.", plural(len(picked), "movie", "movies"), strings.Join(names, ", "))
+	if in.NoRefresh {
+		writeJSON(w, 200, map[string]string{"status": status + " Plex gets them the next time it refreshes each movie."})
+		return
+	}
 	if !cfg.RefreshPlex || !hasPlexToken(cfg.PlexServers) {
 		writeJSON(w, 200, map[string]string{"status": status + " Refresh them in Plex to see the change."})
 		return
 	}
-	go func() {
-		for _, p := range picked {
-			bg, done := context.WithTimeout(context.Background(), 3*time.Minute)
-			res, err := ui.plex.refresh(bg, cfg.PlexServers, typeMovie, p.TMDB, cfg.ReplaceLocked)
-			done()
-			detail, result := "Collection pick saved; "+res.describe(), "picked"
-			if err != nil {
-				detail, result = detail+"; Plex refresh problem: "+err.Error(), "error"
-			} else if len(res.Asked) == 0 && len(res.Skipped) == 0 {
-				detail = "Collection pick saved; not in your Plex libraries yet (it will be used when it's added)"
-			}
-			ui.activity.add("movie", p.Title, result, detail)
-		}
-	}()
-	writeJSON(w, 200, map[string]string{"status": status + " Refreshing them in Plex now; the Log shows each one."})
+	ui.refreshMovies(cfg, picked, "Collection pick saved")
+	writeJSON(w, 200, map[string]string{"status": status + " Refreshing them in Plex now; Activity shows each one."})
 }

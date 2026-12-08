@@ -21,7 +21,9 @@ import (
 type libraryPlace struct {
 	Server  string `json:"server"`
 	Library string `json:"library"`
-	Custom  bool   `json:"custom"` // library is on a Mediux (custom) agent
+	Custom  bool   `json:"custom"`            // library is on a Mediux (custom) agent
+	Machine string `json:"machine,omitempty"` // the server's Plex ID and the title's
+	Key     string `json:"key,omitempty"`     // ratingKey: together, an "Open in Plex" link
 }
 
 type libraryItem struct {
@@ -96,7 +98,7 @@ func (ui *webUI) library(w http.ResponseWriter, r *http.Request) {
 				if ref.Thumb != "" && (it.Poster == "" || custom && !anyCustom(it.Places)) {
 					it.Poster = plexImageURL(i, ref.Thumb, 200, 300)
 				}
-				it.Places = append(it.Places, libraryPlace{srv.Name, ref.Library, custom})
+				it.Places = append(it.Places, libraryPlace{srv.Name, ref.Library, custom, idx.machine, ref.Key})
 			}
 		}
 	}

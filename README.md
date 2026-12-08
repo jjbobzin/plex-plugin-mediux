@@ -34,8 +34,8 @@ Plex reads the movie or show ID from TMDB/TVDB tags in file names, such as
 `{tmdb-291870}` from Radarr or Sonarr naming. Without a tag it falls back to
 an exact title and year match.
 
-Plex downloads each image through the container by default (Artwork tab →
-Images → Delivery). That way an image a creator replaces on Mediux reaches
+Plex downloads each image through the container by default (Settings →
+Artwork rules → Images → Delivery). That way an image a creator replaces on Mediux reaches
 Plex too: Mediux's own image addresses never change, so Plex would keep the
 old copy.
 
@@ -46,15 +46,29 @@ keeps using the local `http://<server-ip>:38600/...` addresses either way.
 
 ## What else it does
 
-- **Pick sets yourself.** The **Library** tab shows every Mediux set for a movie
-  or show side by side. Pick a set separately for the poster, background,
-  season posters and title cards; the pick wins over AURA and creator
-  priority. Saving asks your Plex servers to refresh the title, and an option
-  also replaces artwork that is locked in Plex.
+The settings page has a **Dashboard**, your **Library**, **Collections**,
+**Saved picks**, **Activity** and **Settings**, with a search box that finds
+any title in your Plex or on Mediux.
+
+- **Pick sets yourself.** Open any title to see every Mediux set for it, with
+  its creator, when it was last updated and a row of its images. **Use this
+  set** lets you take only some parts of it (poster, background, season
+  posters, title cards), so each part can come from a different set. Your pick
+  wins over AURA and creator priority. Plex refreshes the title right away
+  (turn that off to save the pick only), and an option also replaces artwork
+  that is locked in Plex.
+- **Collection art.** The **Collections** page lists your Plex movie
+  collections that Mediux has art for, matched by name ("The Matrix
+  Collection"). Using a set sends the collection's own poster and background
+  to Plex, and can also make the set your pick for every movie in it,
+  including ones you add later. Collections Kometa builds by genre or list
+  aren't on Mediux and are left out.
+- **New sets for your titles.** The Dashboard lists sets created or changed on
+  Mediux in the last week for titles in your Plex.
 - **AURA picks.** If you choose sets in [AURA](https://github.com/mediux-team/AURA),
   share AURA's data folder with the container (the commented line in the
   compose file) and the provider uses your saved sets ahead of creator
-  priority (but after picks made on the Library tab), on every Plex server. It
+  priority (but after picks made on this page), on every Plex server. It
   only reads AURA's database. Keep picking in AURA, here, or both: titles you
   haven't picked in AURA get their art from this provider. To leave out one of
   AURA's picks without going back to AURA, open the title and choose
@@ -64,11 +78,12 @@ keeps using the local `http://<server-ip>:38600/...` addresses either way.
   or refreshed. The provider re-checks Mediux on a schedule for titles Plex has
   asked about. When something new appears, such as a title card uploaded after
   the episode aired, it asks your Plex servers to refresh that title and can
-  post to a Discord channel. On the **Watch & notify** tab, use **Sign in
+  post to a Discord channel. Under **Settings → Plex servers**, use **Sign in
   with Plex** to add your servers (the provider finds an address it can
-  reach and keeps the tokens to itself), and paste a Discord webhook.
-- **Try it** shows what your settings pick for any title, and **Log** lists what
-  Plex asked for and what happened.
+  reach and keeps the tokens to itself); the Discord webhook goes under
+  **Settings → Watch & notify**.
+- **Try your rules** (Settings → Artwork rules) shows what your settings pick
+  for any title, and **Activity** lists what Plex asked for and what happened.
 
 Posters you uploaded or locked in Plex, for example through AURA or Kometa, are
 never replaced.

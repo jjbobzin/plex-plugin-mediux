@@ -48,7 +48,7 @@ type settings struct {
 	// on the page or in AURA) or "all" (creator rules decide for the rest).
 	ApplyMode string `json:"apply_mode"`
 
-	// When you pick a set on the Sets tab, also replace artwork that is
+	// When you pick a set on a title's page, also replace artwork that is
 	// locked in Plex (uploaded by AURA, Kometa or by hand).
 	ReplaceLocked bool `json:"replace_locked"`
 

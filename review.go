@@ -180,7 +180,7 @@ func (ui *webUI) approve(w http.ResponseWriter, r *http.Request) {
 		status += " Mediux has nothing your settings allow for " + strings.Join(nothing, ", ") + "."
 	}
 	if len(saved) > 0 && ui.canRefresh() {
-		status += " Refreshing them in Plex now; the Log shows each one."
+		status += " Refreshing them in Plex now; Activity shows each one."
 	}
 	writeJSON(w, 200, map[string]any{"status": status, "approved": len(saved)})
 }

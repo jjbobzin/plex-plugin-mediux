@@ -30,6 +30,9 @@ type webUI struct {
 	activity     *activityLog
 	relay        *http.Client
 	started      time.Time
+	newSetsCache newSetsCache
+	colPicks     *collectionPickStore
+	colList      colListCache
 }
 
 func (ui *webUI) routes(mux *http.ServeMux) {
@@ -55,6 +58,10 @@ func (ui *webUI) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/plex-image", ui.plexImage)
 	mux.HandleFunc("GET /api/library", ui.library)
 	mux.HandleFunc("GET /api/library/art", ui.libraryArt)
+	mux.HandleFunc("GET /api/new-sets", ui.newSets)
+	mux.HandleFunc("GET /api/collections", ui.collections)
+	mux.HandleFunc("GET /api/collection-sets", ui.collectionSets)
+	mux.HandleFunc("POST /api/collection-art", ui.guard(ui.saveCollectionArt))
 	mux.HandleFunc("POST /api/review/approve", ui.guard(ui.approve))
 	mux.HandleFunc("POST /api/review/keep-plex", ui.guard(ui.keepPlex))
 	mux.HandleFunc("GET /api/review/choices", ui.choices)
@@ -182,7 +189,7 @@ func (ui *webUI) check(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "Connected to Mediux."})
 }
 
-// status feeds the Overview tab.
+// status feeds the Dashboard.
 func (ui *webUI) status(w http.ResponseWriter, _ *http.Request) {
 	auraStatus, _ := ui.provider.aura.snapshot()
 	w.Header().Set("Cache-Control", "no-store")
@@ -302,7 +309,7 @@ func (ui *webUI) checkNow(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	go ui.provider.watch.checkDue(context.Background(), true)
-	writeJSON(w, 200, map[string]string{"status": "Checking every tracked title now. Results appear in the Log."})
+	writeJSON(w, 200, map[string]string{"status": "Checking every tracked title now. Results appear in Activity."})
 }
 
 type previewImage struct {

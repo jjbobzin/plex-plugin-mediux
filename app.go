@@ -31,7 +31,7 @@ func newApp(store *settingsStore, configDir string) *app {
 	a.provider.watch = a.watch
 	a.auth = newPlexAuth(store)
 	ui := &webUI{settings: store, provider: a.provider, plex: a.plexAPI, discord: a.discord, auth: a.auth,
-		availability: loadAvailability(configDir), updates: newUpdateChecker(), activity: a.activity,
+		availability: loadAvailability(configDir), colPicks: loadCollectionPicks(configDir), updates: newUpdateChecker(), activity: a.activity,
 		relay: &http.Client{Timeout: 60 * time.Second}, started: time.Now()}
 	a.ui = ui
 	a.mux = http.NewServeMux()
