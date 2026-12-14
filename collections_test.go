@@ -309,3 +309,15 @@ func TestMediuxTimeoutIsExplained(t *testing.T) {
 		t.Errorf("got %d %q", status, msg)
 	}
 }
+
+func TestMoviePageLinksToItsCollection(t *testing.T) {
+	h := newHarness(t, nil)
+	out := h.get(t, "/api/sets?type=movie&q=555")
+	c, _ := out["collection"].(map[string]any)
+	if c["id"] != "9000" || c["title"] != "Dirty Grandpa Collection" {
+		t.Fatalf("collection: %v", out["collection"])
+	}
+	if out := h.get(t, "/api/sets?type=movie&q=291870"); out["collection"] != nil {
+		t.Errorf("a movie in no collection should have none: %v", out["collection"])
+	}
+}

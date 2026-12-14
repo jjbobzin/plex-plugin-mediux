@@ -147,6 +147,13 @@ func (ui *webUI) sets(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := ui.settings.get()
 	title, year := ui.provider.mediux.titleOf(ctx, kind, tmdb)
+	// The collection a movie belongs to, for a link to its collection page.
+	var collection map[string]string
+	if kind == typeMovie {
+		if info, err := ui.provider.mediux.title(ctx, kind, tmdb); err == nil && info.Collection != nil && numericID(string(info.Collection.ID)) {
+			collection = map[string]string{"id": string(info.Collection.ID), "title": info.Collection.Title}
+		}
+	}
 	// What Plex gets today without a page pick: AURA's pick if there is one,
 	// else the rules.
 	cur := override{aura: ui.provider.auraFor(kind, tmdb)}
@@ -175,7 +182,7 @@ func (ui *webUI) sets(w http.ResponseWriter, r *http.Request) {
 		picked = &pickParts{p.PosterSet, p.BackSet, p.SeasonSet, p.CardSet}
 	}
 	writeJSON(w, 200, map[string]any{
-		"type": kind, "tmdb": tmdb, "how": how, "title": title, "year": year,
+		"type": kind, "tmdb": tmdb, "how": how, "title": title, "year": year, "collection": collection,
 		"sets": setsFor(b, cfg), "auto": auto, "pick": picked,
 		"aura": cur.aura != nil,
 		// AURA has a pick you chose to ignore here.

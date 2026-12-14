@@ -468,9 +468,9 @@
 
   <!-- One collection -->
   <section class="view" id="view-collection" hidden>
-    <div><a class="btn small" href="#collections">
+    <div><a class="btn small" href="#collections" id="colBack">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-      Collections</a></div>
+      <span id="colBackText">Collections</span></a></div>
     <p class="msg" id="cMsg" role="status"></p>
     <div id="cBody" hidden>
       <div class="titlehead">
@@ -894,7 +894,7 @@ const VIEWS = ["dashboard", "library", "title", "collections", "collection", "pi
 // Addresses from the old page (and old Discord messages) still work.
 const LEGACY = { overview: "dashboard", sets: "library", log: "activity", creators: "settings/creators",
   artwork: "settings/artwork", aura: "settings/aura", watch: "settings/notify", try: "settings/artwork" };
-let view = "", libScrollY = 0, colScrollY = 0, titleFrom = "";
+let view = "", libScrollY = 0, colScrollY = 0, titleFrom = "", colFrom = "", colFromName = "";
 // libRestore / colRestore: where to scroll once the list has drawn, when
 // coming back to it from a title or collection.
 let libRestore = null, colRestore = null;
@@ -920,8 +920,13 @@ function route() {
   if (leaving === "title" && name !== "title") titleSeq++;
   if (leaving === "collection" && name !== "collection") colSeq++;
   showView(name);
+  if (name === "collection" && leaving !== "collection") {
+    colFrom = leaving;
+    colFromName = leaving === "title" && setsData ? setsData.title || "" : "";
+  }
   if (name === "title") {
-    titleFrom = leaving === "title" ? titleFrom : leaving;
+    // Back from a collection opened on this title's page: still the same visit.
+    titleFrom = leaving === "title" || (leaving === "collection" && colFrom === "title") ? titleFrom : leaving;
     showTitle(parts[1] === "movie" ? "movie" : "show", decodeURIComponent(parts.slice(2).join("/")));
   } else if (name === "collection") showCollection(parts[1] || "");
   else if (name === "settings") showSection(parts[1]);
@@ -1634,10 +1639,29 @@ function showTitleSuggest() {
   box.hidden = false;
   $("q").setAttribute("aria-expanded", "true");
 }
+// librarySearch filters the Library and keeps the matches in view: starting
+// a search scrolls up to them, and clearing it goes back to where you were.
+let libSearchFrom = null;
+function librarySearch(text) {
+  const was = libQuery.trim(), now = text.trim();
+  if (!was && now) libSearchFrom = window.scrollY;
+  libQuery = text;
+  renderLibrary(false);
+  if (now) {
+    // The grid is always shown (the pager above it hides when nothing matches);
+    // leave room for the "Showing…" line above it.
+    const top = $("libGrid").getBoundingClientRect().top + window.scrollY - document.querySelector("header.top").offsetHeight - 56;
+    if (window.scrollY > top) window.scrollTo(0, Math.max(0, top));
+  } else if (was && libSearchFrom !== null) {
+    const y = libSearchFrom;
+    libSearchFrom = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }
+}
 $("q").addEventListener("input", () => {
   clearTimeout(suggestTimer);
   const typed = () => {
-    if (view === "library") { libQuery = $("q").value; hideTitleSuggest(); renderLibrary(false); }
+    if (view === "library") { hideTitleSuggest(); librarySearch($("q").value); }
     else showTitleSuggest();
   };
   if (!libData) libraryOnce().then(() => { if ($("q").value.trim()) typed(); });
@@ -1659,7 +1683,7 @@ $("q").addEventListener("keydown", (e) => {
       if ($("q").value !== typed) return; // typed on while the library loaded
       const first = titleMatches(normTitleJS(typed.trim()))[0];
       hideTitleSuggest();
-      if (view === "library" || !first) { location.hash = "#library"; libQuery = typed; renderLibrary(false); if (!first && typed.trim()) showTitleSuggest(); }
+      if (view === "library" || !first) { location.hash = "#library"; librarySearch(typed); if (!first && typed.trim()) showTitleSuggest(); }
       else { $("q").value = ""; location.hash = titleHref(first); }
     });
   } else if (e.key === "Escape") hideTitleSuggest();
@@ -1741,6 +1765,7 @@ function renderTitleHead() {
 
   const acts = $("tActions");
   acts.innerHTML = "";
+  if (d.collection) acts.append(el("a", { class: "btn small", href: "#collection/" + d.collection.id, text: "Part of " + d.collection.title }));
   for (const p of (it ? it.places : [])) {
     if (!p.machine || !p.key) continue;
     if (acts.querySelector(`[data-machine="${p.machine}"]`)) continue;
@@ -2199,8 +2224,12 @@ function renderCollections() {
 }
 
 let colSets = null, colSeq = 0;
+$("colBack").onclick = (e) => {
+  if (colFrom === "title" && history.length > 1) { e.preventDefault(); history.back(); }
+};
 async function showCollection(id) {
   const seq = ++colSeq;
+  $("colBackText").textContent = colFrom === "title" ? colFromName || "Back" : "Collections";
   $("cBody").hidden = true;
   say($("cMsg"), "Looking up…");
   let d;
