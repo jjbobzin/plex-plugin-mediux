@@ -113,7 +113,8 @@ type mediuxClient struct {
 	settings *settingsStore
 	endpoint string
 	http     *http.Client
-	sem      chan struct{} // requests for Plex and the settings page
+	sem      chan struct{} // requests for Plex
+	pageSem  chan struct{} // the settings page's own, so a busy Plex can't crowd it out
 	bgSem    chan struct{} // index loads, so they never hold up Plex
 
 	mu         sync.Mutex
@@ -159,6 +160,7 @@ func newMediuxClient(store *settingsStore) *mediuxClient {
 			return http.ErrUseLastResponse // lookups answer with a redirect we read ourselves
 		}},
 		sem:             make(chan struct{}, 4),
+		pageSem:         make(chan struct{}, 3),
 		bgSem:           make(chan struct{}, 3),
 		cache:           map[string]cacheEntry{},
 		flights:         map[string]*flight{},
@@ -204,6 +206,14 @@ func inBackground(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
+type plexKey struct{}
+
+// forPlex marks requests made to answer Plex. Everything not marked either
+// way comes from the settings page.
+func forPlex(ctx context.Context) context.Context {
+	return context.WithValue(ctx, plexKey{}, true)
+}
+
 // do sends one GET to the Mediux API.
 func (c *mediuxClient) do(ctx context.Context, path, etag string) (*http.Response, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+path, nil)
@@ -216,9 +226,12 @@ func (c *mediuxClient) do(ctx context.Context, path, etag string) (*http.Respons
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
-	sem := c.sem
-	if ctx.Value(backgroundKey{}) != nil {
+	sem := c.pageSem
+	switch {
+	case ctx.Value(backgroundKey{}) != nil:
 		sem = c.bgSem
+	case ctx.Value(plexKey{}) != nil:
+		sem = c.sem
 	}
 	select {
 	case sem <- struct{}{}:

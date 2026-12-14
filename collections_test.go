@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -274,5 +276,36 @@ func TestCollectionPickForAllCanSkipTheRefresh(t *testing.T) {
 	defer fp.mu.Unlock()
 	if len(fp.refreshed) != 0 {
 		t.Errorf("Plex shouldn't be asked to refresh: %v", fp.refreshed)
+	}
+}
+
+func TestSettingsPageIsNotStuckBehindPlex(t *testing.T) {
+	h := newHarness(t, nil)
+	// Plex holds every one of its own lines to Mediux.
+	mx := h.app.mediux
+	for range cap(mx.sem) {
+		mx.sem <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for range cap(mx.sem) {
+			<-mx.sem
+		}
+	})
+	done := make(chan map[string]any, 1)
+	go func() { done <- h.get(t, "/api/sets?type=movie&q=291870") }()
+	select {
+	case out := <-done:
+		if len(out["sets"].([]any)) == 0 {
+			t.Fatalf("sets: %v", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the title page waited behind Plex's requests")
+	}
+}
+
+func TestMediuxTimeoutIsExplained(t *testing.T) {
+	status, msg := mediuxProblem(fmt.Errorf("Mediux request failed (/movies/1/sets): %w", context.DeadlineExceeded))
+	if status != http.StatusGatewayTimeout || !strings.Contains(msg, "didn't answer in time") {
+		t.Errorf("got %d %q", status, msg)
 	}
 }

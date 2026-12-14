@@ -233,6 +233,7 @@ const watchBatch = 150 // titles checked per ten-minute round, to go easy on Med
 // checkDue re-checks titles not checked within the watch interval. With
 // all=true (the "Check now" button) every title is due.
 func (w *watcher) checkDue(ctx context.Context, all bool) int {
+	ctx = inBackground(ctx) // checks wait behind Plex and the settings page
 	cfg := w.p.settings.get()
 	if ok, _ := w.active(cfg); !ok {
 		return 0

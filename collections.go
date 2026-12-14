@@ -418,12 +418,14 @@ func (ui *webUI) collectionSets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": err.Error()})
+		status, msg := mediuxProblem(err)
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	sets, err := mx.titleSets(ctx, "collections", "collection-set", id)
 	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": err.Error()})
+		status, msg := mediuxProblem(err)
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	have := ui.plexHave(ctx)

@@ -212,11 +212,11 @@
   .setcard .who .line1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .setcard .who .sub { color: var(--muted); font-size: 13px; }
   .setcard .who .sub b { color: var(--text); }
-  .strip { display: flex; gap: 10px; overflow-x: auto; align-items: flex-end; padding-bottom: 4px; scrollbar-width: thin; }
-  .strip figure { margin: 0; flex: none; }
+  .strip { display: flex; gap: 12px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; scrollbar-width: thin; }
+  .strip figure { margin: 0; flex: none; width: min-content; }
   .strip img { border-radius: 8px; border: 1px solid var(--line); display: block; background: var(--inset); object-fit: cover; }
   .strip img.p { width: 112px; aspect-ratio: 2/3; } .strip img.b { width: 210px; aspect-ratio: 16/9; } .strip img.l { width: 160px; height: 90px; object-fit: contain; padding: 8px; background: #22262f; }
-  .strip figcaption { font-size: 11.5px; color: var(--muted); margin-top: 4px; text-align: center; }
+  .strip figcaption { font-size: 11.5px; line-height: 1.35; color: var(--muted); margin-top: 5px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .strip .more { flex: none; align-self: center; color: var(--muted); font-size: 13px; padding: 0 10px; }
   .strip figure.current img { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -803,11 +803,17 @@ async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-Mediux-Settings": "1" } });
   let data = {};
   try { data = await res.json(); } catch (_) {}
-  if (!res.ok) throw new Error(data.error || ("Request failed (" + res.status + ")"));
+  if (!res.ok) throw new Error(data.error || (res.status === 502 || res.status === 504
+    ? "The plugin didn't answer in time. Try again in a moment." : "Request failed (" + res.status + ")"));
   return data;
 }
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body || {}) });
 function say(node, text, ok) { node.textContent = text; node.className = "msg" + (ok === true ? " ok" : ok === false ? " err" : ""); }
+// sayRetry shows an error with a Try again button.
+function sayRetry(node, text, again) {
+  say(node, text + " ", false);
+  node.append(el("button", { type: "button", class: "small", text: "Try again", onclick: again }));
+}
 function dot(node, state) { if (node) node.className = "dot" + (state ? " " + state : ""); }
 const never = (iso) => !iso || iso.startsWith("0001");
 const plural = (n, one, many) => n.toLocaleString() + " " + (n === 1 ? one : many);
@@ -1672,7 +1678,7 @@ async function showTitle(type, q) {
   if (!q) return;
   let d;
   try { d = await api("/api/sets?type=" + type + "&q=" + encodeURIComponent(q)); }
-  catch (e) { if (seq === titleSeq) say($("titleMsg"), e.message, false); return; }
+  catch (e) { if (seq === titleSeq) sayRetry($("titleMsg"), e.message, () => showTitle(type, q)); return; }
   if (seq !== titleSeq) return;
   d.sets = d.sets || [];
   setsData = d;
@@ -1880,7 +1886,7 @@ function setCard(s) {
   if (s.updated) sub.append(" · Updated " + ago(s.updated));
   sub.append(" · " + plural(Math.round(s.popularity || 0), "download", "downloads"));
   const strip = el("div", { class: "strip" });
-  const fig = (src, cls, cap) => el("figure", {}, el("img", { class: cls, src, alt: cap, loading: "lazy" }), el("figcaption", { text: cap }));
+  const fig = (src, cls, cap) => el("figure", {}, el("img", { class: cls, src, alt: cap, loading: "lazy" }), el("figcaption", { text: cap, title: cap }));
   if (s.poster) strip.append(fig(s.poster, "p", "Poster"));
   for (const x of s.seasons) strip.append(fig(x.url, "p", x.season === 0 ? "Specials" : "Season " + x.season));
   if (s.background) strip.append(fig(s.background, "b", "Background"));
@@ -2170,7 +2176,7 @@ async function showCollection(id) {
   say($("cMsg"), "Looking up…");
   let d;
   try { d = await api("/api/collection-sets?id=" + encodeURIComponent(id)); }
-  catch (e) { if (seq === colSeq) say($("cMsg"), e.message, false); return; }
+  catch (e) { if (seq === colSeq) sayRetry($("cMsg"), e.message, () => showCollection(id)); return; }
   if (seq !== colSeq) return;
   colSets = d;
   document.title = d.title + " · Mediux for Plex";
@@ -2203,7 +2209,7 @@ function renderCollectionHead() {
 function collectionCard(s) {
   const d = colSets;
   const strip = el("div", { class: "strip" });
-  const fig = (src, cls, cap) => el("figure", {}, el("img", { class: cls, src, alt: cap, loading: "lazy" }), el("figcaption", { text: cap }));
+  const fig = (src, cls, cap) => el("figure", {}, el("img", { class: cls, src, alt: cap, loading: "lazy" }), el("figcaption", { text: cap, title: cap }));
   if (s.poster) strip.append(fig(s.poster, "p", "Collection poster"));
   if (s.background) strip.append(fig(s.background, "b", "Collection background"));
   for (const m of s.movies) if (m.poster_url) strip.append(fig(m.poster_url, "p", m.title + yearOf(m)));

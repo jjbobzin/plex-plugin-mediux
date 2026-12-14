@@ -125,7 +125,7 @@ func (ui *webUI) library(w http.ResponseWriter, r *http.Request) {
 	// Mark the check as running before answering, so the page knows to
 	// follow its progress.
 	if due := ui.availability.begin(keys); len(due) > 0 {
-		go ui.availability.run(context.Background(), ui.provider.mediux, due)
+		go ui.availability.run(inBackground(context.Background()), ui.provider.mediux, due)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{

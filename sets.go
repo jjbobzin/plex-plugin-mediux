@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -140,7 +141,8 @@ func (ui *webUI) sets(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := ui.provider.mediux.artwork(ctx, kind, tmdb)
 	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": err.Error()})
+		status, msg := mediuxProblem(err)
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	cfg := ui.settings.get()
@@ -180,6 +182,14 @@ func (ui *webUI) sets(w http.ResponseWriter, r *http.Request) {
 		"aura_ignored": cur.aura == nil && ui.provider.aura.pin(kind, tmdb) != nil,
 		"others":       ui.otherMatches(ctx, kind, r.URL.Query().Get("q"), tmdb),
 	})
+}
+
+// mediuxProblem turns a failed Mediux lookup into a status and plain words.
+func mediuxProblem(err error) (int, string) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout, "Mediux didn't answer in time. It may be busy right now, or Plex is refreshing a lot of titles through the plugin. Try again in a moment."
+	}
+	return http.StatusBadGateway, err.Error()
 }
 
 func (ui *webUI) listPicks(w http.ResponseWriter, _ *http.Request) {

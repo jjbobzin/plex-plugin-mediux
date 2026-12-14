@@ -133,6 +133,7 @@ func providerDefinition(identifier, title string, types []int) map[string]any {
 
 // ServeHTTP routes /movies/... and /tv/... requests.
 func (p *plexProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(forPlex(r.Context()))
 	pr := newPlexRequest(w, r)
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	switch {
