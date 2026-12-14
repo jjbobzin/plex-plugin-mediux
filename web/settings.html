@@ -894,7 +894,11 @@ const VIEWS = ["dashboard", "library", "title", "collections", "collection", "pi
 // Addresses from the old page (and old Discord messages) still work.
 const LEGACY = { overview: "dashboard", sets: "library", log: "activity", creators: "settings/creators",
   artwork: "settings/artwork", aura: "settings/aura", watch: "settings/notify", try: "settings/artwork" };
-let view = "", libScrollY = 0, titleFrom = "";
+let view = "", libScrollY = 0, colScrollY = 0, titleFrom = "";
+// libRestore / colRestore: where to scroll once the list has drawn, when
+// coming back to it from a title or collection.
+let libRestore = null, colRestore = null;
+if ("scrollRestoration" in history) history.scrollRestoration = "manual"; // the page does it, after drawing
 
 function route() {
   const [path, query] = location.hash.slice(1).split("?");
@@ -908,6 +912,10 @@ function route() {
   const name = VIEWS.includes(parts[0]) ? parts[0] : "dashboard";
   const leaving = view;
   if (leaving === "library") libScrollY = window.scrollY;
+  if (leaving === "collections") colScrollY = window.scrollY;
+  const fromDetail = leaving === "title" || leaving === "collection";
+  libRestore = name === "library" && fromDetail ? libScrollY : null;
+  colRestore = name === "collections" && fromDetail ? colScrollY : null;
   // A lookup still running for the page being left must not change anything.
   if (leaving === "title" && name !== "title") titleSeq++;
   if (leaving === "collection" && name !== "collection") colSeq++;
@@ -917,8 +925,8 @@ function route() {
     showTitle(parts[1] === "movie" ? "movie" : "show", decodeURIComponent(parts.slice(2).join("/")));
   } else if (name === "collection") showCollection(parts[1] || "");
   else if (name === "settings") showSection(parts[1]);
-  if (name === "library" && leaving === "title") requestAnimationFrame(() => window.scrollTo(0, libScrollY));
-  else if (leaving !== name || name === "title" || name === "collection") window.scrollTo(0, 0);
+  if (libRestore !== null || colRestore !== null) return; // the list scrolls once it's drawn
+  if (leaving !== name || name === "title" || name === "collection") window.scrollTo(0, 0);
 }
 
 function showView(name) {
@@ -1455,16 +1463,22 @@ function libEmptyText() {
 
 // libraryOnce loads the library if it isn't loaded, sharing one request.
 let libLoading = null;
+let libStale = false;
+// libraryOnce has the library ready. After a save it shows the copy it has
+// at once and rereads it quietly, so going back keeps your place.
 function libraryOnce() {
-  if (libData) return Promise.resolve();
+  if (libData) {
+    if (libStale && !libLoading) { libStale = false; libLoading = loadLibrary(false, true).finally(() => { libLoading = null; }); }
+    return Promise.resolve();
+  }
   if (!libLoading) libLoading = loadLibrary(false).finally(() => { libLoading = null; });
   return libLoading;
 }
 
-async function loadLibrary(refresh) {
-  $("libStatus").textContent = refresh ? "Reading your Plex libraries…" : "Loading…";
+async function loadLibrary(refresh, quiet) {
+  if (!quiet) $("libStatus").textContent = refresh ? "Reading your Plex libraries…" : "Loading…";
   try { libData = await api("/api/library" + (refresh ? "?refresh=1" : "")); }
-  catch (e) { $("libStatus").textContent = e.message; return; }
+  catch (e) { if (!quiet) $("libStatus").textContent = e.message; return; }
   for (const it of libData.items || []) it._n = normTitleJS(it.title); // once, not per keystroke
   if (!libData.configured) $("libStatus").textContent = "Sign in with Plex under Settings, Plex servers, to see your library here.";
   renderLibrary(true);
@@ -1557,6 +1571,11 @@ function renderLibrary(keepPage) {
       $("libPick").value = "review"; remember("lib:libPick", "review"); renderLibrary(false); } }));
   }
   libPager.set(items, keepPage);
+  if (libRestore !== null && view === "library") {
+    const y = libRestore;
+    libRestore = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }
 }
 
 function selectedTitles() {
@@ -1841,7 +1860,7 @@ function renderAuraNote() {
       const t = { type: setsData.type, tmdb: String(setsData.tmdb), title: setsData.title || "", year: setsData.year || 0 };
       try {
         const res = await post("/api/review/ignore-aura", { ignore, items: [t] });
-        libData = null; // badges and review state changed
+        libStale = true; // badges and review state changed
         say($("tActMsg"), res.status, true);
         reloadTitle(); // the provider's choice changes too
       } catch (err) { say($("tActMsg"), err.message, false); e.target.disabled = false; }
@@ -1983,7 +2002,7 @@ function openSetDialog(s) {
     const msg = el("p", { class: "msg" });
     const apply = async (poster, background) => {
       say(msg, "Saving…");
-      try { say(msg, (await post("/api/picks/collection", { set_id: s.id, poster, background, no_refresh: !$("dlgRefresh").checked })).status, true); libData = null; }
+      try { say(msg, (await post("/api/picks/collection", { set_id: s.id, poster, background, no_refresh: !$("dlgRefresh").checked })).status, true); libStale = true; }
       catch (e) { say(msg, e.message, false); }
     };
     col.append(el("span", { class: "label", text: "Every movie in " + s.collection }),
@@ -2134,12 +2153,17 @@ async function savePick(pick, busyText) {
 }
 
 /* ---------- Collections ---------- */
-let colData = null, colLoading = null;
+let colData = null, colLoading = null, colStale = false;
 const colKey = "colGroup";
 async function loadCollections(refresh) {
-  if (colData && !refresh) { renderCollections(); return; }
+  const quiet = colData && !refresh;
+  if (quiet) {
+    renderCollections();
+    if (!colStale) return;
+    colStale = false; // show what we have, then reread it for the new picks
+  }
   if (colLoading) return colLoading;
-  say($("colMsg"), refresh ? "Reading your Plex collections…" : "Loading your collections…");
+  if (!quiet) say($("colMsg"), refresh ? "Reading your Plex collections…" : "Loading your collections…");
   colLoading = api("/api/collections" + (refresh ? "?refresh=1" : "")).then((d) => { colData = d; say($("colMsg"), ""); renderCollections(); })
     .catch((e) => say($("colMsg"), e.message, false)).finally(() => { colLoading = null; });
   return colLoading;
@@ -2167,6 +2191,11 @@ function renderCollections() {
       badges));
   }
   $("colOther").textContent = colData.other ? plural(colData.other, "other collection isn't", "other collections aren't") + " on Mediux, for example ones Kometa builds by genre." : "";
+  if (colRestore !== null && view === "collections") {
+    const y = colRestore;
+    colRestore = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }
 }
 
 let colSets = null, colSeq = 0;
@@ -2276,8 +2305,8 @@ async function useCollectionSet(stop) {
   mine.busy = false;
   mine.saved = true;
   d.pick = res.pick || null;
-  colData = null; // the Collections grid shows picks too
-  libData = null;
+  colStale = true; // the Collections grid shows picks too
+  libStale = true;
   if (colSets === d && view === "collection") {
     renderCollectionHead();
     const box = $("cSets");
@@ -2304,7 +2333,7 @@ const picksPager = makePager("picks", $("pickRows"), 3, (p) => {
   const tools = el("div", { class: "row" }, open);
   if (!p._aura) {
     tools.append(el("button", { type: "button", class: "danger small", text: "Remove", onclick: async () => {
-      try { await post("/api/picks", Object.assign({ type: p.type, tmdb: p.tmdb, title: p.title, year: p.year || 0, no_refresh: false }, emptyPick())); libData = null; loadPicks(); }
+      try { await post("/api/picks", Object.assign({ type: p.type, tmdb: p.tmdb, title: p.title, year: p.year || 0, no_refresh: false }, emptyPick())); libStale = true; loadPicks(); }
       catch (e) { say($("picksMsg"), e.message, false); }
     } }));
   }
