@@ -321,3 +321,13 @@ func TestMoviePageLinksToItsCollection(t *testing.T) {
 		t.Errorf("a movie in no collection should have none: %v", out["collection"])
 	}
 }
+
+func TestCollectionSetsSayWhichMoviesUseThem(t *testing.T) {
+	h, _ := movieHarness(t)
+	postJSON(t, h, "/api/picks/collection", map[string]any{"set_id": "77", "poster": true, "no_refresh": true})
+	d := h.get(t, "/api/collection-sets?id=9000")
+	s := d["sets"].([]any)[0].(map[string]any)
+	if s["my_movies"] != float64(2) {
+		t.Fatalf("both movies use set 77 through your picks: %v", s["my_movies"])
+	}
+}

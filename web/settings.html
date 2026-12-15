@@ -212,6 +212,9 @@
   .setcard .who .line1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .setcard .who .sub { color: var(--muted); font-size: 13px; }
   .setcard .who .sub b { color: var(--text); }
+  .titlehead .badges:empty { display: none; }
+  .using { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
+  .using b { color: var(--text, #e8ebf0); }
   .strip { display: flex; gap: 12px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; scrollbar-width: thin; }
   .strip figure { margin: 0; flex: none; width: min-content; }
   .strip img { border-radius: 8px; border: 1px solid var(--line); display: block; background: var(--inset); object-fit: cover; }
@@ -456,7 +459,6 @@
     <div class="pagehead">
       <div><h1>Collections</h1><p>Your Plex movie collections that Mediux has art for. A pick here dresses the collection itself, and can also give every movie in it its poster.</p></div>
       <div class="tools">
-        <input type="search" id="colFilter" placeholder="Filter collections" aria-label="Filter collections">
         <button type="button" id="colRefresh">Reread Plex</button>
       </div>
     </div>
@@ -480,6 +482,7 @@
           <h1 id="cName"></h1>
           <div class="meta" id="cMeta"></div>
           <div class="badges" id="cBadges"></div>
+          <div class="using" id="cUsing"></div>
           <div class="row" id="cActions"></div>
         </div>
       </div>
@@ -913,7 +916,8 @@ function route() {
   const leaving = view;
   if (leaving === "library") libScrollY = window.scrollY;
   if (leaving === "collections") colScrollY = window.scrollY;
-  const fromDetail = leaving === "title" || leaving === "collection";
+  const fromDetail = (leaving === "title" || leaving === "collection") && !navFresh;
+  navFresh = false;
   libRestore = name === "library" && fromDetail ? libScrollY : null;
   colRestore = name === "collections" && fromDetail ? colScrollY : null;
   // A lookup still running for the page being left must not change anything.
@@ -942,7 +946,11 @@ function showView(name) {
     if (a.dataset.nav === navName) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   if (name === "dashboard") loadDashboard();
-  if (name === "library") { libQuery = $("q").value; libraryOnce().then(() => renderLibrary(true)); }
+  // The search box belongs to the list you're on: Library and Collections
+  // each keep their own search, and other pages start with an empty box.
+  $("q").value = name === "library" ? libQuery : name === "collections" ? colQuery : "";
+  $("q").placeholder = name === "collections" ? "Search your collections" : "Search your titles";
+  if (name === "library") libraryOnce().then(() => renderLibrary(true));
   if (name === "collections") loadCollections(false);
   if (name === "picks") loadPicks();
   if (name === "activity") loadLog();
@@ -950,6 +958,18 @@ function showView(name) {
   if (titles[name]) document.title = titles[name] + " · Mediux for Plex";
 }
 window.addEventListener("hashchange", route);
+
+// A link in the top bar opens its page fresh: at the top, its data read
+// again, even when you're already on it or coming back from a title.
+let navFresh = false;
+document.querySelector("header.top").addEventListener("click", (e) => {
+  const a = e.target.closest("nav.main a, a.brand");
+  if (!a) return;
+  const target = a.getAttribute("href").slice(1);
+  libStale = true; colStale = true;
+  if (location.hash.slice(1) === target) { e.preventDefault(); window.scrollTo(0, 0); showView(view); return; }
+  navFresh = true;
+});
 
 // Stat cards and links can open the library with a filter already set.
 document.addEventListener("click", (e) => {
@@ -1641,30 +1661,43 @@ function showTitleSuggest() {
 }
 // librarySearch filters the Library and keeps the matches in view: starting
 // a search scrolls up to them, and clearing it goes back to where you were.
-let libSearchFrom = null;
+// The same box searches your collections on the Collections page.
+let libSearchFrom = null, colSearchFrom = null;
 function librarySearch(text) {
-  const was = libQuery.trim(), now = text.trim();
-  if (!was && now) libSearchFrom = window.scrollY;
+  const was = libQuery.trim();
+  if (!was && text.trim()) libSearchFrom = window.scrollY;
   libQuery = text;
   renderLibrary(false);
-  if (now) {
-    // The grid is always shown (the pager above it hides when nothing matches);
-    // leave room for the "Showing…" line above it.
-    const top = $("libGrid").getBoundingClientRect().top + window.scrollY - document.querySelector("header.top").offsetHeight - 56;
+  libSearchFrom = keepMatchesInView($("libGrid"), was, text, libSearchFrom);
+}
+function collectionSearch(text) {
+  const was = colQuery.trim();
+  if (!was && text.trim()) colSearchFrom = window.scrollY;
+  colQuery = text;
+  renderCollections();
+  colSearchFrom = keepMatchesInView($("colGrid"), was, text, colSearchFrom);
+}
+// keepMatchesInView scrolls up to a list's matches as a search starts, and
+// back to where you were when it's cleared. It returns the spot still saved.
+function keepMatchesInView(grid, was, text, from) {
+  if (text.trim()) {
+    // The grid is always shown (the pager above it hides when nothing
+    // matches); leave room for the "Showing…" line above it.
+    const top = grid.getBoundingClientRect().top + window.scrollY - document.querySelector("header.top").offsetHeight - 56;
     if (window.scrollY > top) window.scrollTo(0, Math.max(0, top));
-  } else if (was && libSearchFrom !== null) {
-    const y = libSearchFrom;
-    libSearchFrom = null;
-    requestAnimationFrame(() => window.scrollTo(0, y));
+    return from;
   }
+  if (was && from !== null) requestAnimationFrame(() => window.scrollTo(0, from));
+  return null;
 }
 $("q").addEventListener("input", () => {
   clearTimeout(suggestTimer);
   const typed = () => {
     if (view === "library") { hideTitleSuggest(); librarySearch($("q").value); }
+    else if (view === "collections") { hideTitleSuggest(); collectionSearch($("q").value); }
     else showTitleSuggest();
   };
-  if (!libData) libraryOnce().then(() => { if ($("q").value.trim()) typed(); });
+  if (!libData && view !== "collections") libraryOnce().then(() => { if ($("q").value.trim()) typed(); });
   suggestTimer = setTimeout(typed, 150);
 });
 $("q").addEventListener("keydown", (e) => {
@@ -1678,6 +1711,7 @@ $("q").addEventListener("keydown", (e) => {
     e.preventDefault();
     clearTimeout(suggestTimer);
     if (suggestIndex >= 0 && opts[suggestIndex]) { opts[suggestIndex].click(); return; }
+    if (view === "collections") { collectionSearch($("q").value); return; }
     const typed = $("q").value;
     libraryOnce().then(() => {
       if ($("q").value !== typed) return; // typed on while the library loaded
@@ -2178,7 +2212,7 @@ async function savePick(pick, busyText) {
 }
 
 /* ---------- Collections ---------- */
-let colData = null, colLoading = null, colStale = false;
+let colData = null, colLoading = null, colStale = false, colQuery = "";
 const colKey = "colGroup";
 async function loadCollections(refresh) {
   const quiet = colData && !refresh;
@@ -2194,7 +2228,6 @@ async function loadCollections(refresh) {
   return colLoading;
 }
 $("colRefresh").onclick = () => loadCollections(true);
-$("colFilter").addEventListener("input", () => renderCollections());
 function renderCollections() {
   const grid = $("colGrid");
   grid.innerHTML = "";
@@ -2203,7 +2236,7 @@ function renderCollections() {
   const items = colData.items || [];
   const groups = { "All": items.length, "Your picks": items.filter((c) => c.pick).length, "No pick yet": items.filter((c) => !c.pick).length };
   const group = renderPills($("colPills"), groups, colKey, renderCollections);
-  const f = normTitleJS($("colFilter").value);
+  const f = normTitleJS(colQuery);
   const shown = items.filter((c) => (group === "All" || (group === "Your picks") === !!c.pick) && (!f || normTitleJS(c.title).includes(f)));
   if (!shown.length) grid.append(el("p", { class: "empty", text: items.length ? "No collections match." : "None of your Plex collections are on Mediux yet." }));
   for (const c of shown) {
@@ -2241,20 +2274,42 @@ async function showCollection(id) {
   say($("cMsg"), "");
   $("cBody").hidden = false;
   renderCollectionHead();
-  const box = $("cSets");
-  box.innerHTML = "";
   $("cSetCount").textContent = d.sets.length ? plural(d.sets.length, "set", "sets") + " on Mediux" : "Mediux has no sets for this collection yet";
-  for (const s of d.sets) box.append(collectionCard(s));
+  renderCollectionSets();
+}
+// renderCollectionSets lists the sets, the one in use first, then sets your
+// movies use, then the rest in Mediux's order. After a save it keeps the
+// order on screen, so cards don't move while you're looking at them.
+function renderCollectionSets(keepOrder) {
+  const d = colSets, box = $("cSets");
+  const rank = (s) => (d.pick && d.pick.set_id === s.id ? 0 : s.my_movies ? 1 : s.aura_movies ? 2 : 3);
+  if (!keepOrder || !d.order) d.order = d.sets.map((s, i) => [s, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([s]) => s.id);
+  const sets = d.order.map((id) => d.sets.find((s) => s.id === id)).filter(Boolean);
+  box.innerHTML = "";
+  for (const s of sets) box.append(collectionCard(s));
 }
 function renderCollectionHead() {
   const d = colSets;
+  const using = $("cUsing");
+  using.innerHTML = "";
+  const named = (s) => el("b", { text: setName(s) + (s.name && !/^Set #\d+$/.test(s.name) ? " by " + (s.creator || "unknown") : "") });
+  const picked = d.pick && d.sets.find((s) => s.id === d.pick.set_id);
+  if (d.pick) {
+    const parts = [d.pick.col_poster && "collection poster", d.pick.col_background && "collection background",
+      d.pick.movie_posters && "movie posters", d.pick.movie_backgrounds && "movie backgrounds"].filter(Boolean);
+    using.append(el("span", {}, "Using ", picked ? named(picked) : el("b", { text: "set " + d.pick.set_id }), parts.length ? " for the " + parts.join(", ") + "." : "."));
+  }
+  for (const s of d.sets) {
+    if (s.my_movies && !(picked && picked.id === s.id)) using.append(el("span", {}, "Your movie picks use ", named(s), " for " + plural(s.my_movies, "movie", "movies") + "."));
+    if (s.aura_movies) using.append(el("span", {}, "AURA uses ", named(s), " for " + plural(s.aura_movies, "movie", "movies") + "."));
+  }
+  if (!using.childNodes.length) using.append(el("span", { text: "No set chosen here yet. Plex shows the collection art it already has." }));
   $("cPoster").hidden = !d.poster; $("cPosterNone").hidden = !!d.poster;
   if (d.poster) $("cPoster").src = d.poster;
   $("cName").textContent = d.title;
   $("cMeta").textContent = [d.year, plural(d.movies_in_plex || 0, "movie", "movies") + " in your Plex", d.places.map((p) => p.library + " on " + p.server).join(", ")].filter(Boolean).join(" · ");
   const b = $("cBadges");
   b.innerHTML = "";
-  if (d.pick) b.append(el("span", { class: "badge accent", text: "Your pick: " + d.pick.creator }));
   const acts = $("cActions");
   acts.innerHTML = "";
   for (const p of d.places) {
@@ -2280,7 +2335,9 @@ function collectionCard(s) {
   const card = el("article", { class: "setcard" + (inuse ? " inuse" : "") },
     el("div", { class: "top" },
       el("div", { class: "who" }, el("div", { class: "line1" }, el("h3", { text: setName(s) }),
-        inuse ? el("span", { class: "badge accent", text: "In use" }) : null),
+        inuse ? el("span", { class: "badge accent", text: "In use" }) : null,
+        !inuse && s.my_movies ? el("span", { class: "badge accent", text: "Your pick for " + plural(s.my_movies, "movie", "movies") }) : null,
+        s.aura_movies ? el("span", { class: "badge teal", text: "AURA: " + plural(s.aura_movies, "movie", "movies") }) : null),
         sub, el("div", { class: "sub", text: what.join(" · ") })),
       el("button", { type: "button", class: "primary", onclick: () => openCollectionDialog(s) }, el("span", { "aria-hidden": "true", text: "+" }), "Use this set")),
     strip);
@@ -2338,9 +2395,15 @@ async function useCollectionSet(stop) {
   libStale = true;
   if (colSets === d && view === "collection") {
     renderCollectionHead();
-    const box = $("cSets");
-    box.innerHTML = "";
-    for (const x of d.sets) box.append(collectionCard(x));
+    renderCollectionSets(true);
+    // Movie picks may have changed too: reread which sets they use.
+    api("/api/collection-sets?id=" + encodeURIComponent(d.id)).then((fresh) => {
+      for (const x of d.sets) {
+        const f = fresh.sets.find((y) => y.id === x.id);
+        if (f) { x.my_movies = f.my_movies; x.aura_movies = f.aura_movies; }
+      }
+      if (colSets === d && view === "collection") { renderCollectionHead(); renderCollectionSets(true); }
+    }).catch(() => {});
   }
   if (!live()) return;
   progress(res.status, res.problem ? "err" : "ok");

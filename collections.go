@@ -327,6 +327,34 @@ type colSetCard struct {
 	Poster     string        `json:"poster,omitempty"`
 	Background string        `json:"background,omitempty"`
 	Movies     []colSetMovie `json:"movies"`
+	// MyMovies and AuraMovies count the collection's movies that use this
+	// set today, through your picks or through AURA.
+	MyMovies   int `json:"my_movies,omitempty"`
+	AuraMovies int `json:"aura_movies,omitempty"`
+}
+
+// moviesUsing counts the collection's movies whose poster or background
+// comes from this set: by your pick, or by AURA's (AURA records the image).
+func (ui *webUI) moviesUsing(s apiSet) (mine, aura int) {
+	if s.Collection == nil {
+		return 0, 0
+	}
+	id := string(s.ID)
+	for _, m := range s.Collection.Movies {
+		tmdb := string(m.ID)
+		if !numericID(tmdb) {
+			continue
+		}
+		if p := ui.provider.picks.get(typeMovie, tmdb); p != nil && (p.PosterSet == id || p.BackSet == id) {
+			mine++
+			continue
+		}
+		if pin := ui.provider.auraFor(typeMovie, tmdb); pin != nil &&
+			(m.Poster != nil && pin.Poster == m.Poster.ID || m.Backdrop != nil && pin.Backdrop == m.Backdrop.ID) {
+			aura++
+		}
+	}
+	return mine, aura
 }
 
 // plexHave lists every title on your Plex servers, by "movie:603".
@@ -440,6 +468,7 @@ func (ui *webUI) collectionSets(w http.ResponseWriter, r *http.Request) {
 		card := colSetCard{ID: string(s.ID), Name: strings.TrimSpace(s.Title), Creator: s.Creator.Username,
 			Popularity: float64(s.DownloadCount), Movies: moviesOf(s, have)}
 		card.Updated, _ = time.Parse(time.RFC3339Nano, s.UpdatedAt)
+		card.MyMovies, card.AuraMovies = ui.moviesUsing(s)
 		if r, ok := priority[strings.ToLower(card.Creator)]; ok {
 			card.Favorite = r + 1
 		}
